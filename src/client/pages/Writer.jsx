@@ -1323,9 +1323,22 @@ export default function Writer({ me, active }) {
     let data = current;
     let retries = 0;
     let waits = 0;
+    let dropped = 0;
+    let lastDone = -1;
     try {
       while (data.status === "writing") {
-        data = await api(`/api/manuscript/${data.id}/step`, { method: "POST" });
+        try {
+          data = await api(`/api/manuscript/${data.id}/step`, { method: "POST" });
+          dropped = 0;
+        } catch (failure) {
+          // The request itself failed (network, or the server stopped it at its time limit):
+          // the step is still there, so wait and ask again a few times before giving up.
+          if (dropped >= 5) throw failure;
+          dropped += 1;
+          setProject({ ...data, status: "writing", progress: { ...data.progress, label: `The connection dropped, trying again in 20 seconds (${dropped} of 5)` } });
+          await wait(20_000);
+          continue;
+        }
         // The free Gemini limit for this minute is used up: wait until it renews, then carry on
         // (as often as needed; a daily limit has no retry_after and stops with its message).
         if (data.status === "failed" && data.retry_after && waits < 240) {
@@ -1338,7 +1351,7 @@ export default function Writer({ me, active }) {
           continue;
         }
         // Google's models are sometimes briefly overloaded: wait and carry on from the same step.
-        if (data.status === "failed" && retries < 6 && /busy|high demand|overloaded|try again|rate limit|quota|503|429/i.test(`${data.error} ${data.hint}`)) {
+        if (data.status === "failed" && retries < 6 && /busy|high demand|overloaded|try again|rate limit|quota|timed out|time limit|503|504|429/i.test(`${data.error} ${data.hint}`)) {
           retries += 1;
           const seconds = Math.min(60, 10 * retries);
           setProject({ ...data, status: "writing", progress: { ...data.progress, label: `The AI is busy, trying again in ${seconds} seconds (${retries} of 6)` } });
@@ -1351,7 +1364,9 @@ export default function Writer({ me, active }) {
           waits = 0;
         }
         setProject(data);
-        if (data.status === "writing") await wait(400);
+        // No progress means another request still holds the step (for up to a minute): poll gently.
+        if (data.status === "writing") await wait(data.progress.done === lastDone ? 4000 : 400);
+        lastDone = data.progress.done;
       }
       if (data.status === "ready") {
         setView("workspace");

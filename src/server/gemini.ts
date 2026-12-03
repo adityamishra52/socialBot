@@ -228,7 +228,12 @@ export async function requestJson<T>(prompt: string, check: (data: any) => T, op
   const { extraParts = [], regenerations = 2, timeoutMs = 55_000, maxOutputTokens, temperature } = options;
   let attempt = prompt;
   let problem = "";
+  // All attempts share one time budget, so a request never runs past the serverless limit; a
+  // retry that wouldn't have time to finish is left to the next step.
+  const deadline = Date.now() + timeoutMs;
   for (let i = 0; i <= regenerations; i += 1) {
+    const left = deadline - Date.now();
+    if (i && left < 15_000) break;
     try {
       const data = await generate({
         contents: [{ role: "user", parts: [{ text: attempt }, ...extraParts] }],
@@ -237,7 +242,7 @@ export async function requestJson<T>(prompt: string, check: (data: any) => T, op
           ...(maxOutputTokens ? { maxOutputTokens } : {}),
           ...(temperature !== undefined ? { temperature } : {}),
         },
-      }, { timeoutMs });
+      }, { timeoutMs: left });
       return check(parseObject(textOf(data)));
     } catch (error) {
       if (error instanceof PromptBlockedError || !(error instanceof GenerationError)) throw error;
@@ -245,8 +250,8 @@ export async function requestJson<T>(prompt: string, check: (data: any) => T, op
       attempt = `${prompt}\n\nYour previous attempt was rejected: ${problem}. Follow the format exactly.`;
     }
   }
-  throw new GenerationError(`Gemini did not return a usable answer after ${regenerations + 1} attempts: ${problem}`,
-    "Try again, or shorten or reword your request.");
+  throw new GenerationError(`Gemini did not return a usable answer: ${problem}`,
+    "Try again: writing continues from where it stopped.");
 }
 
 /** Speech with the lite TTS model, returned as WAV bytes. */
