@@ -2,7 +2,7 @@ import { MongoServerError, type ObjectId } from "mongodb";
 import { blocked, checkPassword, clearFailures, encrypt, hashPassword, pinFingerprint, recordFailure, safeEqual, sign, verify } from "./auth";
 import { col, now, pack, toObjectId, unpack } from "./db";
 import { config, env, registerEnvSecrets } from "./env";
-import { AppError, ConfigError, HttpError, redact, registerSecret } from "./errors";
+import { AppError, ConfigError, HttpError, RateLimitError, redact, registerSecret } from "./errors";
 import { routes as manuscriptRoutes } from "./routes-manuscript";
 import { routes as socialRoutes } from "./routes-social";
 import { routes as emailRoutes } from "./routes-email";
@@ -223,7 +223,11 @@ export async function handle(req: Request): Promise<Response> {
     }
     return json({ error: matched ? "Method not allowed." : "Not found." }, matched ? 405 : 404);
   } catch (error: any) {
-    if (error instanceof AppError) return json({ error: error.message, hint: error.hint || undefined }, error.httpStatus || 502);
+    if (error instanceof AppError) {
+      // Over the free per-minute AI limit: how long until it renews, so the page can wait and go on.
+      const retryAfter = error instanceof RateLimitError && !error.perDay ? error.retryAfter : undefined;
+      return json({ error: error.message, hint: error.hint || undefined, retry_after: retryAfter }, error.httpStatus || 502);
+    }
     if (error instanceof MongoServerError || error?.name?.startsWith?.("Mongo")) {
       if (error?.code === 11000) return json({ error: "That already exists." }, 409);
       console.error("Database error:", redact(error?.message));

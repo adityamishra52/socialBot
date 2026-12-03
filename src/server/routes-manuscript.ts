@@ -9,7 +9,7 @@ import { corpusOf, drawnFigure, freeImage, lookupBook, readJournal, readRepo, re
 import { aiRun, usageForIds, usageJson } from "./usage";
 import {
   ARTICLE_TYPES, BOOK_TYPES, VOICES, detailQuestions, fillGaps, finishBook, finishManuscript, outlineBook, planManuscript, researchQueries, deeperQueries, review, revise,
-  extendChapter, sectionWords, suggestFigures, writeChapter, writeManuscriptPart,
+  extendChapter, revisionGroups, sectionWords, suggestFigures, writeChapter, writeManuscriptPart,
 } from "./writer";
 import { comicArtPrompt, finishStory, outlineStory, writeStoryPart } from "./story";
 import { imageModel, makeImage } from "./gemini";
@@ -241,6 +241,70 @@ async function gapRound(project: any, details = "") {
   return batch.length;
 }
 
+// --- Revise with AI, a part at a time ---
+// A long chapter (or manuscript) can't be rewritten inside one request, so the revision is kept on
+// the project (`revising`): the original sections, their groups (writer.revisionGroups), the
+// revised sections so far and the notes of what each part changed. Each request revises the next
+// group and stores the text as [revised so far, original rest], so the draft is whole after every
+// step. Undo goes back to the version from before the revision.
+
+function targetSections(project: any, chapter: number | null): any[] {
+  return (chapter === null ? project.draft.sections : project.draft.chapters?.[chapter]?.sections) || [];
+}
+
+function setTargetSections(project: any, chapter: number | null, sections: any[]) {
+  project.draft = chapter === null
+    ? { ...project.draft, sections }
+    : { ...project.draft, chapters: project.draft.chapters.map((c: any, i: number) => (i === chapter ? { ...c, sections } : c)) };
+}
+
+/** Start a revision (the same request for the same chapter carries on with the one under way). */
+export function startRevision(project: any, instruction: string, chapter: number | null) {
+  const job = project.revising;
+  if (job && job.instruction === instruction && job.chapter === chapter) return;
+  const original = targetSections(project, chapter);
+  if (!original.length) throw new ConfigError("There is no text to revise here yet.");
+  project.previous = { draft: project.draft };
+  project.revisions = [...(project.revisions || []).slice(-19), { note: instruction.slice(0, 300), at: now() }];
+  project.revising = { chapter, instruction, original, groups: revisionGroups(original), next: 0, done: [], notes: [], locked_until: 0 };
+}
+
+const tailOf = (sections: any[], chars = 1200) => sections.flatMap((s: any) => s.paragraphs || []).slice(-3).join("\n").slice(-chars);
+
+/** Revise the next part of the project's revision and save. Another request holding it: no change. */
+export async function revisePart(project: any, userId: ObjectId) {
+  const job = project.revising;
+  if (!job || job.next >= job.groups.length) return;
+  if ((job.locked_until || 0) > Date.now()) return;
+  job.locked_until = Date.now() + 70_000;
+  await save(project);
+  const group: number[] = job.groups[job.next];
+  const part = { index: job.next, total: job.groups.length, from: group[0], to: group[group.length - 1], of: job.original.length, tail: tailOf(job.done), notes: job.notes };
+  let result: any;
+  try {
+    const [answer, usage] = await aiRun(userId, "manuscript", `Revision${part.total > 1 ? ` (part ${part.index + 1} of ${part.total})` : ""}: ${job.instruction.slice(0, 80)}`,
+      () => revise(project, job.instruction, job.chapter, group.map((i) => job.original[i]), part));
+    result = answer;
+    if (usage) project.usage_ids = [...(project.usage_ids || []), usage.id];
+  } catch (error) {
+    job.locked_until = 0;
+    await save(project);
+    throw error;
+  }
+  job.done = [...job.done, ...result.sections];
+  if (result.note) job.notes = [...job.notes, result.note].slice(-8);
+  job.next += 1;
+  job.locked_until = 0;
+  const rest = job.next < job.groups.length ? job.original.slice(job.groups[job.next][0]) : [];
+  setTargetSections(project, job.chapter, [...job.done, ...rest]);
+  if (job.next >= job.groups.length) {
+    const notes = job.notes.join(" ").slice(0, 300);
+    if (notes && project.revisions?.length) project.revisions[project.revisions.length - 1].note = notes;
+    project.revising = null;
+  }
+  await save(project);
+}
+
 export function projectJson(project: any, origin: string, usage: any[] = []) {
   const figures = (project.figures || []).map((f: any, i: number) => ({ ...f, number: i + 1, image: f.key ? publicFileUrl(origin, f.key, 6) : null }));
   const use = sourceUse(project);
@@ -255,6 +319,9 @@ export function projectJson(project: any, origin: string, usage: any[] = []) {
     reference_use: use.references,
     references: project.references || [], plan: project.plan || null, journal: project.plan?.journal || null, draft: project.draft || null, figures,
     style: project.options.style, review: project.review || null, can_undo: Boolean(project.previous),
+    revising: project.revising
+      ? { done: project.revising.next, total: project.revising.groups.length, chapter: project.revising.chapter, instruction: project.revising.instruction, busy: (project.revising.locked_until || 0) > Date.now() }
+      : null,
     revisions: (project.revisions || []).map((r: any) => ({ note: r.note, at: r.at ? new Date(r.at).toISOString() : null })),
     usage: usage.map(usageJson), word_count: project.word_count || 0, updated_at: new Date(project.updated_at).toISOString(),
   };
@@ -665,19 +732,22 @@ export const routes: Route[] = [
     await save(project);
     return respond(project, origin);
   }],
+  // Revise with AI starts a revision and does its first part; the browser asks for the next part
+  // (/revise/next) while `revising` is set. Asking again with the same request carries on with it.
   ["POST", "/api/manuscript/:id/revise", "user", async ({ params, body, user, origin }) => {
     const project = await owned(user._id, params.id);
     if (project.status !== "ready" || !project.draft) throw new ConfigError("Wait until the first draft is written.");
     const data = await body();
+    const instruction = String(data.instruction || "").split(/\s+/).join(" ").trim().slice(0, 2000);
+    if (!instruction) throw new ConfigError('Describe the change you want, for example "add a section on limitations".');
     const chapter = project.mode === "book" ? Math.round(clampNumber(data.chapter, 0, (project.draft.chapters || []).length - 1, 0)) : null;
-    const [result, usage] = await aiRun(user._id, "manuscript", `Revision: ${String(data.instruction || "").slice(0, 80)}`, () => revise(project, String(data.instruction || ""), chapter));
-    project.previous = { draft: project.draft };
-    project.draft = project.mode === "book"
-      ? { ...project.draft, chapters: project.draft.chapters.map((c: any, i: number) => (i === chapter ? { ...c, sections: result.sections } : c)) }
-      : { ...project.draft, sections: result.sections };
-    project.revisions = [...(project.revisions || []).slice(-19), { note: result.note || String(data.instruction).slice(0, 300), at: now() }];
-    if (usage) project.usage_ids = [...(project.usage_ids || []), usage.id];
-    await save(project);
+    startRevision(project, instruction, chapter);
+    await revisePart(project, user._id);
+    return respond(project, origin);
+  }],
+  ["POST", "/api/manuscript/:id/revise/next", "user", async ({ params, user, origin }) => {
+    const project = await owned(user._id, params.id);
+    if (project.revising) await revisePart(project, user._id);
     return respond(project, origin);
   }],
   // Fill in details: the author's values replace placeholders everywhere, then one AI round fills
@@ -715,6 +785,7 @@ export const routes: Route[] = [
     if (!project.previous) throw new ConfigError("There is no earlier version to go back to.");
     project.draft = project.previous.draft;
     project.previous = null;
+    project.revising = null;
     project.revisions = (project.revisions || []).slice(0, -1);
     await save(project);
     return respond(project, origin);

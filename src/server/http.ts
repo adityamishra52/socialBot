@@ -69,8 +69,10 @@ export async function httpCall(method: string, url: string, service: string, opt
     response = await fetch(target, { method, headers, body, signal: controller.signal });
   } catch (error: any) {
     if (error?.name === "AbortError") {
-      throw new ApiError(`${service}: timed out waiting for ${target.hostname}.`,
-        "Check the platform before retrying: the request may have succeeded.");
+      // A slow AI answer changed nothing; a slow post may still have gone out.
+      throw new ApiError(`${service}: timed out waiting for ${target.hostname}.`, service === "gemini"
+        ? "Google's AI was slow to answer. Try again: nothing was changed."
+        : "Check the platform before retrying: the request may have succeeded.");
     }
     throw new ApiError(`${service}: could not reach ${target.hostname}.`, "Check your internet connection.");
   } finally {

@@ -987,6 +987,7 @@ function Workspace({ initial, onClose, me }) {
   const [zoom, setZoom] = useState(0.62);
   const [pageCount, setPageCount] = useState(0);
   const [pdfNote, setPdfNote] = useState("");
+  const [reviseLabel, setReviseLabel] = useState("");
   const [previewProject, setPreviewProject] = useState(initial);
   const pagesRef = useRef(null);
   const dirty = useRef(false);
@@ -1036,16 +1037,47 @@ function Workspace({ initial, onClose, me }) {
     return () => clearTimeout(timer);
   }, [draft, options]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function reviseWith(text) {
+  // Revise with AI. A long chapter is revised a part at a time (the server keeps the revision and
+  // the draft stays whole after each part); busy spells and the free per-minute AI limit are waited
+  // out, then it carries on by itself.
+  async function reviseWith(text, chapter = typeof part === "number" ? part : 0) {
     setBusy("revise");
     setError(null);
+    setReviseLabel("Revising…");
+    const call = async (path, json) => {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          return await api(path, { method: "POST", json });
+        } catch (failure) {
+          const busyNow = !failure.status || failure.status >= 500 || failure.status === 429;
+          const seconds = failure.retryAfter ? failure.retryAfter + 2
+            : attempt < 5 && busyNow && /busy|high demand|overloaded|try again|timed out|time limit|reach the server/i.test(`${failure.message} ${failure.hint}`) ? 15 * (attempt + 1) : 0;
+          if (!seconds || attempt >= 20) throw failure;
+          for (let left = Math.ceil(seconds); left > 0; left -= 1) {
+            setReviseLabel(failure.retryAfter ? `The free AI limit for this minute is reached: carrying on in ${left} s` : `The AI is busy: trying again in ${left} s`);
+            await wait(1000);
+          }
+        }
+      }
+    };
     try {
-      adopt(await api(`/api/manuscript/${project.id}/revise`, { method: "POST", json: { instruction: text, chapter: typeof part === "number" ? part : 0 } }));
+      let data = await call(`/api/manuscript/${project.id}/revise`, { instruction: text, chapter });
+      adopt(data);
+      let last = -1;
+      while (data.revising) {
+        setReviseLabel(`Revising part ${data.revising.done + 1} of ${data.revising.total}…`);
+        // No progress means another request still holds this part: ask again gently.
+        if (data.revising.done === last) await wait(4000);
+        last = data.revising.done;
+        data = await call(`/api/manuscript/${project.id}/revise/next`);
+        adopt(data);
+      }
       setInstruction("");
     } catch (failure) {
       setError(failure);
     } finally {
       setBusy("");
+      setReviseLabel("");
     }
   }
   async function undo() {
@@ -1157,9 +1189,16 @@ function Workspace({ initial, onClose, me }) {
                 ))}
               </div>
               <div className="actions">
-                <button className="accent" disabled={!instruction.trim() || Boolean(busy)} onClick={() => reviseWith(instruction)}><Icon name="wand" /> {busy === "revise" ? "Revising… (up to a minute)" : "Revise"}</button>
+                <button className="accent" disabled={!instruction.trim() || Boolean(busy)} onClick={() => reviseWith(instruction)}><Icon name="wand" /> {busy === "revise" ? reviseLabel || "Revising…" : "Revise"}</button>
                 {project.can_undo && <button onClick={undo} disabled={Boolean(busy)}>Undo last revision</button>}
               </div>
+              {project.revising && busy !== "revise" && (
+                <div className="note note-warn">
+                  A revision stopped after part {project.revising.done} of {project.revising.total}: “{project.revising.instruction}”.{" "}
+                  <button type="button" className="small" disabled={Boolean(busy)} onClick={() => reviseWith(project.revising.instruction, project.revising.chapter ?? 0)}>Carry on</button>{" "}
+                  or choose Undo to go back to the text from before it.
+                </div>
+              )}
               {project.revisions?.length > 0 && <ul className="wr-revisions">{project.revisions.slice().reverse().map((r, i) => <li key={i}>{r.note} <span className="muted-text">{r.at ? new Date(r.at).toLocaleString() : ""}</span></li>)}</ul>}
             </div>
           )}

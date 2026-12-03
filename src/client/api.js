@@ -94,7 +94,9 @@ export async function api(path, { method = "GET", json, form, scope = "user" } =
       setToken(null, scope);
       signedOutHandlers[scope]();
     }
-    throw new ApiFailure(data.error || `The server returned an error (${response.status}).`, data.hint, response.status);
+    const failure = new ApiFailure(data.error || `The server returned an error (${response.status}).`, data.hint, response.status);
+    if (data.retry_after) failure.retryAfter = Number(data.retry_after);
+    throw failure;
   }
   return data;
 }
@@ -140,7 +142,9 @@ export async function apiDownload(path, fallbackName = "download", scope = "user
       setToken(null, scope);
       signedOutHandlers[scope]();
     }
-    throw new ApiFailure(data.error || `The server returned an error (${response.status}).`, data.hint, response.status);
+    const failure = new ApiFailure(data.error || `The server returned an error (${response.status}).`, data.hint, response.status);
+    if (data.retry_after) failure.retryAfter = Number(data.retry_after);
+    throw failure;
   }
   const match = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") || "");
   return { blob: await response.blob(), filename: match ? match[1] : fallbackName };
