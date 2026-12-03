@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "../src/server/app";
 import { writeBookStep } from "../src/server/routes-manuscript";
-import { comicSection, poemSection, scriptParagraphs } from "../src/server/story";
+import { comicSection, outlineStory, outlineUnits, poemSection, scriptParagraphs } from "../src/server/story";
 import { sectionWords } from "../src/server/writer";
 import { BOOK_TYPES, VOICES, chapterLabel, chapterWords, comicPages, defaultVoice, partsOf, unitsPerChapter } from "../src/shared/bookTypes";
 import { formatParagraph } from "../src/shared/bookFormat";
@@ -116,6 +116,33 @@ describe("a long book is written to its length", () => {
     await writeBookStep(p);
     expect(prompts[2]).toContain("Mira found the egg.");
     expect(prompts[2]).toContain("How Chapter 1 ended");
+  });
+});
+
+describe("story outlines", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reads planned scenes in any shape", () => {
+    expect(outlineUnits({ sections: ["Mira digs", "The egg hatches"] })).toEqual(["Mira digs", "The egg hatches"]);
+    expect(outlineUnits({ scenes: [{ description: "Mira digs" }, { scene: "The egg hatches" }] })).toEqual(["Mira digs", "The egg hatches"]);
+    expect(outlineUnits({ sections: "1. Mira digs 2. The egg hatches 3. Hunters arrive" })).toEqual(["Mira digs", "The egg hatches", "Hunters arrive"]);
+    expect(outlineUnits({ sections: 4 })).toEqual([]);
+  });
+
+  it("asks again when the outline gives a chapter no scenes", async () => {
+    process.env.GEMINI_API_KEY = "test-key-not-real";
+    const prompts: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: any, init: any) => {
+      prompts.push(JSON.parse(init.body).contents[0].parts[0].text);
+      const sections = prompts.length === 1 ? 4 : ["a", "b", "c", "d"];
+      return answer({ title: "Ash", summary: "s", setting: "desert", characters: [{ name: "Mira", role: "heroine", intro: "A cartographer." }],
+        chapters: [1, 2, 3].map((n) => ({ title: `C${n}`, summary: "s", sections })) });
+    }));
+    const plan = await outlineStory({ sources: [], options: { topic: "A dragon egg", book_type: "dragon", chapters: 3, total_words: 12_000 } });
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain('"sections": a list of exactly 4 strings');
+    expect(prompts[1]).toContain("Your previous attempt was rejected");
+    expect(plan.chapters.map((c: any) => c.sections.length)).toEqual([4, 4, 4]);
   });
 });
 

@@ -53,10 +53,10 @@ export async function outlineStory(project: any) {
   const words = chapterWords(options);
   const label = chapterLabel(options.book_type).toLowerCase();
   const unitRule = {
-    story: `"sections": ${units} short scene descriptions in order (who, where, what happens, what changes)`,
-    script: `"sections": ${units} scenes in order, each "SCENE HEADING: what happens" (${options.book_type === "stage_play" ? 'a heading such as "Scene 2. The palace garden, dusk"' : 'a heading such as "INT. TRAIN STATION - NIGHT"'})`,
-    poetry: `"sections": ${units} poems in order, each "Title: what the poem is about, its form and mood"`,
-    comic: `"sections": ${units} pages in order, each one sentence on what happens on that page and the beat it ends on`,
+    story: `"sections": a list of exactly ${units} strings, one short scene description each, in order (who, where, what happens, what changes)`,
+    script: `"sections": a list of exactly ${units} strings, one per scene in order, each "SCENE HEADING: what happens" (${options.book_type === "stage_play" ? 'a heading such as "Scene 2. The palace garden, dusk"' : 'a heading such as "INT. TRAIN STATION - NIGHT"'})`,
+    poetry: `"sections": a list of exactly ${units} strings, one per poem in order, each "Title: what the poem is about, its form and mood"`,
+    comic: `"sections": a list of exactly ${units} strings, one per page in order, each one sentence on what happens on that page and the beat it ends on`,
     nonfiction: "",
   }[form];
   const shape = type.anthology
@@ -88,11 +88,15 @@ ${ORIGINAL_RULE}`;
   return requestJson(prompt, (data) => {
     const items = list(data.chapters, 32).filter((c) => c && str(c.title, 200)).map((c: any) => ({
       title: str(c.title, 200), summary: str(c.summary, 1200), pov: str(c.pov, 120),
-      sections: list(c.sections ?? c.scenes ?? c.pages ?? c.poems, 40).map((s) => str(typeof s === "string" ? s : s?.description || s?.text || "", 400)).filter(Boolean),
-      refs: [],
+      sections: outlineUnits(c), refs: [],
     }));
     if (items.length < Math.min(2, chapters)) throw new GenerationError(`The outline needs ${chapters} chapters`);
-    for (const item of items) if (!item.sections.length) item.sections = [item.summary || item.title];
+    // Each chapter is written a few units per call, so a chapter planned as one unit would come
+    // out in one short call: ask again when the units are missing.
+    const wanted = Math.min(units, 2);
+    if (items.some((item) => item.sections.length < wanted)) {
+      throw new GenerationError(`Every chapter needs "sections": a JSON list of ${units} separate strings (one per ${unitName(options)}), not a number or one string`);
+    }
     return {
       title: options.book_name || str(data.title, 300), subtitle: options.subtitle || str(data.subtitle, 300), summary: str(data.summary, 2000), setting: str(data.setting, 1200),
       art_style: str(data.art_style, 300),
@@ -102,6 +106,19 @@ ${ORIGINAL_RULE}`;
       chapters: items.slice(0, chapters), off_topic: [],
     };
   }, { regenerations: 2, maxOutputTokens: 12000 });
+}
+
+/**
+ * A chapter's planned scenes (poems, pages) from the outline, whatever shape the model gave them:
+ * a list of strings or of objects, or one string of numbered or separated items.
+ */
+export function outlineUnits(chapter: any): string[] {
+  let raw = chapter?.sections ?? chapter?.scenes ?? chapter?.pages ?? chapter?.poems ?? chapter?.beats;
+  if (typeof raw === "string") raw = raw.split(/\s*(?:\n+|\s\|\s|;\s+(?=[A-Z0-9])|(?:^|\s)\d{1,2}[.)]\s+)\s*/);
+  const text = (s: any) => (typeof s === "string" ? s
+    : s && typeof s === "object" ? (["heading", "title", "description", "summary", "text", "scene", "what"].map((k) => s[k]).filter((v) => typeof v === "string" && v.trim()).join(": ")
+      || Object.values(s).filter((v) => typeof v === "string").join(": ")) : "");
+  return list(raw, 40).map((s) => str(text(s), 400)).filter(Boolean);
 }
 
 // --- Converting what the model wrote into the book's sections ---

@@ -105,7 +105,7 @@ describe("the book writer keeps to the subject", () => {
 
   it("ignores an off-topic list that would leave no references at all", async () => {
     process.env.GEMINI_API_KEY = "test-key-not-real";
-    vi.stubGlobal("fetch", vi.fn(async () => answer({ title: "T", off_topic: ["R1", "R2"], chapters: [1, 2, 3].map((n) => ({ title: `C${n}`, summary: "s", sections: ["A"], refs: ["R1"] })) })));
+    vi.stubGlobal("fetch", vi.fn(async () => answer({ title: "T", off_topic: ["R1", "R2"], chapters: [1, 2, 3].map((n) => ({ title: `C${n}`, summary: "s", sections: ["A", "B"], refs: ["R1"] })) })));
     const plan = await outlineBook(project);
     expect(plan.off_topic).toEqual([]);
     expect(plan.chapters[0].refs).toEqual(["R1"]);

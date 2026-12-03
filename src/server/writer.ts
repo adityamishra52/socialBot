@@ -303,7 +303,7 @@ ${referencesBlock(refs, undefined, false)}
 </references>
 Plan exactly ${chapters} chapters of about ${chapterWords(options).toLocaleString("en-US")} words each that build on each other. Return JSON with:
 - "title": ${options.book_name ? "the given book name" : "a strong, specific book title"}. "subtitle": ${options.subtitle ? "the given subtitle" : "a clarifying subtitle"}.
-- "chapters": a list of {"title", "summary": 2-3 sentences, "sections": ${units} section headings (${Math.max(3, units - 1)}-${units + 1}), each a distinct part of the chapter with enough to say for about ${Math.round(chapterWords(options) / units)} words, "refs": the reference ids the chapter should cite}. Give a chapter only references about what it discusses; never stretch one to fit, and don't plan sections around a reference that is off the book's subject.
+- "chapters": a list of {"title", "summary": 2-3 sentences, "sections": a list of ${units} section headings as strings (${Math.max(3, units - 1)}-${units + 1} of them), each a distinct part of the chapter with enough to say for about ${Math.round(chapterWords(options) / units)} words, "refs": the reference ids the chapter should cite}. Give a chapter only references about what it discusses; never stretch one to fit, and don't plan sections around a reference that is off the book's subject.
 - "off_topic": the ids of references whose subject isn't this book's topic, such as a paper that only shares a word with it (a physics or medical paper on "bubbles" in a book on a financial bubble); [] if all fit. These are never cited.`;
   const ids = new Set(refs.map((r) => r.id));
   return requestJson(prompt, (data) => {
@@ -312,11 +312,14 @@ Plan exactly ${chapters} chapters of about ${chapterWords(options).toLocaleStrin
     let offTopic = list(data.off_topic, 300).filter((id) => typeof id === "string" && ids.has(id));
     if (offTopic.length >= ids.size) offTopic = [];
     const off = new Set(offTopic);
-    const items = list(data.chapters, 24).filter((c) => c && str(c.title, 200)).map((c: any) => ({
-      title: str(c.title, 200), summary: str(c.summary, 800), sections: list(c.sections, 20).map((s) => str(s, 200)).filter(Boolean),
+    const items = list(data.chapters, 32).filter((c) => c && str(c.title, 200)).map((c: any) => ({
+      title: str(c.title, 200), summary: str(c.summary, 800),
+      sections: list(c.sections, 20).map((s: any) => str(typeof s === "string" ? s : s?.heading || s?.title || "", 200)).filter(Boolean),
       refs: list(c.refs, 40).filter((id) => typeof id === "string" && ids.has(id) && !off.has(id)),
     }));
-    if (items.length < Math.min(3, chapters)) throw new GenerationError(`The outline needs ${chapters} chapters`);
+    if (items.length < Math.min(2, chapters)) throw new GenerationError(`The outline needs ${chapters} chapters`);
+    // A long chapter is written a few sections per call: it needs its sections planned.
+    if (items.some((c) => c.sections.length < Math.min(2, units))) throw new GenerationError(`Every chapter needs "sections": a JSON list of ${units} heading strings`);
     return { title: options.book_name || str(data.title, 300), subtitle: options.subtitle || str(data.subtitle, 300), chapters: items.slice(0, chapters), off_topic: offTopic };
   }, { regenerations: 2 });
 }
