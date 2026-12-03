@@ -11,7 +11,7 @@ import { VARIANT_STYLE } from "../../shared/bookFormat.ts";
 // equivalents of the chosen font, so text stays selectable and searchable.
 //
 // pdf-lib does not shape scripts that join letters (Hindi, Bengali, Arabic...): for those books the
-// browser's Print / PDF is used instead (`needsBrowserPdf`).
+// browser's Save as PDF is used instead (`needsBrowserPdf`).
 
 const PT = 72 / 25.4; // points per millimetre
 const INK = rgb(0.067, 0.067, 0.067);
@@ -433,6 +433,25 @@ export async function buildPdf(project, { fonts, loadFigure = async () => null, 
         st.y += fs * 2.2;
         break;
       }
+      // A manuscript's first page: its title, authors and details (affiliation, keywords...).
+      case "doc-title": {
+        const size = fs * 1.6;
+        placeLines(paraLines(block.text, { size, base: "b", leading: 1.25, opts: { align: "center" } }), {});
+        st.y += size * 0.6;
+        break;
+      }
+      case "authors": {
+        placeLines(paraLines(block.text, { opts: { align: "center" } }), {});
+        st.y += fs * 0.8;
+        break;
+      }
+      case "meta": {
+        const size = fs * 0.92;
+        space(size * 0.4);
+        placeLines(paraLines(block.text, { size }), { align: "left" });
+        st.y += size * 0.4;
+        break;
+      }
       case "h1":
       case "h2": {
         const size = block.type === "h1" ? fs * 1.18 : fs * 1.04;
@@ -536,8 +555,69 @@ export async function buildPdf(project, { fonts, loadFigure = async () => null, 
         break;
       }
       case "table": {
-        placeLines(paraLines(`Table ${block.number}. ${block.caption || ""}`, { base: "b" }), { align: "left" });
-        for (const row of [block.columns, ...(block.rows || [])]) placeLines(paraLines(row.join(" · "), { size: fs * 0.85 }), { align: "left" });
+        // Like the preview: a thick rule above and below, a rule under the header, light rules
+        // between rows. Columns get widths by how much they hold; a table that runs onto the next
+        // page repeats its header there.
+        const size = fs * 0.85;
+        const pad = size * 0.4;
+        const columns = (block.columns || []).map((c) => String(c ?? ""));
+        const rows = (block.rows || []).filter(Array.isArray);
+        const n = Math.max(1, columns.length, ...rows.map((r) => r.length));
+        const natural = Array.from({ length: n }, (_, c) => Math.max(contentW * 0.08,
+          ...[columns, ...rows].map((r) => Math.min(contentW * 0.6, kit.width(kit.clean(String(r[c] ?? ""), "r"), "r", size) + pad * 2))));
+        const total = natural.reduce((a, b) => a + b, 0);
+        const widths = natural.map((w) => (w / total) * contentW);
+        const xs = widths.map((_, c) => widths.slice(0, c).reduce((a, b) => a + b, 0));
+        const cellLines = (row, base) => Array.from({ length: n }, (_, c) => paraLines(String(row[c] ?? ""), { size, base, width: widths[c] - pad * 2, leading: 1.3 }));
+        const rowHeight = (cells) => Math.max(0, ...cells.map((ls) => ls.reduce((h, l) => h + l.h, 0))) + pad * 2;
+        const rule = (y, thickness, color) => st.page.drawLine({
+          start: { x: leftOf(st.index), y: H - top - y }, end: { x: leftOf(st.index) + contentW, y: H - top - y }, thickness, color,
+        });
+        const drawRow = (cells, height) => {
+          const y0 = st.y;
+          cells.forEach((ls, c) => {
+            st.y = y0 + pad;
+            for (const line of ls) {
+              drawLine(line, { size, h: line.h, x0: xs[c] + pad, last: true });
+              st.y += line.h;
+            }
+          });
+          st.y = y0 + height;
+          used();
+        };
+        const head = columns.length ? cellLines(columns, "b") : [];
+        const headH = head.length ? rowHeight(head) : 0;
+        const body = rows.map((r) => cellLines(r, "r"));
+        const caption = paraLines(`Table ${block.number}. ${block.caption || ""}`, { bold: 2, leading: 1.4 });
+        space(fs * 0.8);
+        keepRoom(caption.reduce((h, l) => h + l.h, 0) + size * 0.3 + headH + (body[0] ? rowHeight(body[0]) : 0));
+        placeLines(caption, { align: "left" });
+        st.y += size * 0.3;
+        const startTable = () => {
+          rule(st.y, 1.5, INK);
+          if (head.length) {
+            drawRow(head, headH);
+            rule(st.y, 1, INK);
+          }
+        };
+        startTable();
+        body.forEach((cells, i) => {
+          const h = rowHeight(cells);
+          // A row that doesn't fit goes to the next page (unless it is the first row there).
+          if (st.y + h > contentH + 0.01 && st.y > headH + 2) {
+            rule(st.y, 1.5, INK);
+            newPage(cur().front);
+            startTable();
+          }
+          drawRow(cells, h);
+          const last = i === body.length - 1;
+          rule(st.y, last ? 1.5 : 0.5, last ? INK : BOX_LINE);
+        });
+        if (!body.length) rule(st.y, 1.5, INK);
+        if (block.note) {
+          st.y += size * 0.3;
+          placeLines(paraLines(block.note, { size: size * 0.95, leading: 1.35 }), { align: "left", color: GREY });
+        }
         st.y += fs * 0.8;
         break;
       }

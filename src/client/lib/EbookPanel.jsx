@@ -6,7 +6,7 @@ import { Icon } from "../ui.jsx";
 import { FONT_SETS, bannerBlob, drawBanner, loadBannerFonts, loadImage, shrinkDataUrl } from "./banner.js";
 import { buildEpub, guessLanguage } from "./exportEpub.js";
 import { downloadBlob, exportDocx } from "./exportDocx.js";
-import { svgToPng } from "./images.js";
+import { figureBytes as loadFigure } from "./images.js";
 import { pageSize } from "./layout.js";
 import { STORE_STEPS, kitZip, listingText, needsBrowserPdf, paperbackNotes, stepsText } from "./publishKit.js";
 import { PAPERS, coverDpi, drawPaperback, paperbackGeometry, paperbackPdf, paperbackSummary } from "./paperbackCover.js";
@@ -40,13 +40,6 @@ async function finishedCoverBytes(image) {
   canvas.height = Math.round(image.height * scale);
   canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
   return bytesOf(await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92)));
-}
-
-async function loadFigure(block) {
-  if (block.svg) return (await svgToPng(block.svg, 1400)).data;
-  if (!block.image) return null;
-  const response = await fetch(block.image);
-  return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
 }
 
 function CopyButton({ text, label = "Copy" }) {
@@ -275,7 +268,7 @@ export default function EbookPanel({ project, draft, options }) {
         <button type="button" onClick={downloadWord} disabled={Boolean(busy)}><Icon name="download" /> Word</button>
       </div>
       {browserPdfOnly && (
-        <p className="note">This book's script joins letters (as Hindi does), which this PDF maker can't set correctly. Use <strong>Print / PDF</strong> at the top and choose <em>Save as PDF</em>: your browser sets it perfectly. The kit leaves the PDF out.</p>
+        <p className="note">This book's script joins letters (as Hindi does), which this PDF maker can't set correctly. Use <strong>PDF</strong> at the top: it opens your browser's <em>Save as PDF</em>, which sets it perfectly. The kit leaves the PDF out.</p>
       )}
       {made.epub && <p className="field-note">EPUB: {made.epub.chapters} chapter{made.epub.chapters === 1 ? "" : "s"}, {made.epub.images} figure{made.epub.images === 1 ? "" : "s"}, {mb(made.epub.size)}, language "{made.epub.language}". It passes the stores' EPUB checks.</p>}
       {made.pdf && (

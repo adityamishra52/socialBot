@@ -13,7 +13,7 @@ import {
 } from "./writer";
 import { comicArtPrompt, finishStory, outlineStory, writeStoryPart } from "./story";
 import { imageModel, makeImage } from "./gemini";
-import { MAX_BOOK_WORDS, MAX_CHAPTERS, MIN_BOOK_WORDS, MIN_CHAPTERS, NARRATIONS, bookForm, chapterLabel, chapterWords, partsOf } from "../shared/bookTypes";
+import { MAX_BOOK_WORDS, MAX_CHAPTERS, MIN_BOOK_WORDS, MIN_CHAPTERS, NARRATIONS, bareTitle, bookForm, chapterLabel, chapterWords, partsOf } from "../shared/bookTypes";
 import { chaptersFor, termCounts } from "../shared/sourceMatch";
 import { CITE, citedIds } from "../shared/render";
 import { STYLES, wordsIn } from "../shared/render";
@@ -191,9 +191,9 @@ function stepLabel(project: any) {
       const index = project.cursor || 0;
       const label = chapterLabel(project.options.book_type).toLowerCase();
       const parts = chapterParts(project, index).length;
-      const title = project.plan.chapters[index]?.title || "";
+      const title = bareTitle(project.plan.chapters[index]?.title || "");
       if ((project.part || 0) >= parts) return `Lengthening ${label} ${index + 1} of ${project.plan.chapters.length}: ${title}`;
-      return `Writing ${label} ${index + 1} of ${project.plan.chapters.length}${parts > 1 ? `, part ${(project.part || 0) + 1} of ${parts}` : ""}: ${title}`;
+      return `Writing ${label} ${index + 1} of ${project.plan.chapters.length}${parts > 1 ? ` (step ${(project.part || 0) + 1} of ${parts})` : ""}: ${title}`;
     }
     const outline = project.plan.outline;
     return `Writing ${outline.slice(project.cursor || 0, (project.cursor || 0) + SECTIONS_PER_CALL).map((s: any) => s.heading).join(" and ")}`;

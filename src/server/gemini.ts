@@ -17,12 +17,16 @@ export const LITE_MODELS = [
 ];
 export const LITE_TTS_MODELS = ["gemini-3.8-flash-lite-tts"];
 
-let workingModel: string | null = null;
+// The text model that answered last is tried first. One that answered because the models before
+// it were busy (503, 429) is a dearer fallback, so it is remembered only for BUSY_MEMORY_MS: then
+// the main model is tried again. One that answered because those before it are retired is kept.
+let working: { model: string; until: number } | null = null;
+export const BUSY_MEMORY_MS = 3 * 60_000;
 
 export function textModels(): string[] {
   const configured = env("GEMINI_MODEL").replace(/^models\//, "");
   const list = configured && /lite/i.test(configured) ? [configured, ...LITE_MODELS] : [...LITE_MODELS];
-  if (workingModel) list.unshift(workingModel);
+  if (working && working.until > Date.now()) list.unshift(working.model);
   return [...new Set(list)];
 }
 
@@ -56,6 +60,9 @@ const PRICES: Record<string, Rate> = {
   "gemini-flash-lite-latest": { input: 0.1, output: 0.4, cached: 0.01 },
   "gemini-3.8-flash-lite-tts": { input: 0.5, output: 6.0 },
   "gemini-3.1-flash-image": { input: 0.3, output: 30.0 },
+  // Checked 2026-12-03: $30 per 1M image tokens, about $0.034 a picture (1,120 tokens). No free
+  // tier. Without this entry it matched "gemini-3.1-flash-lite" and was priced as text.
+  "gemini-3.1-flash-lite-image": { input: 0.25, output: 30.0 },
 };
 
 export const freeTier = () => env("GEMINI_BILLING_TIER").toLowerCase() === "free";
@@ -146,11 +153,13 @@ export async function generate(body: any, { models = textModels(), timeoutMs = 5
       });
       const data = await jsonOf(response, "gemini");
       record(data, model, kind);
-      if (kind === "text") workingModel = model;
+      if (kind === "text" && working?.model !== model) {
+        working = { model, until: limited.length || busyOnes ? Date.now() + BUSY_MEMORY_MS : Infinity };
+      }
       return data;
     } catch (error) {
       if (retired(error) || busy(error)) {
-        if (busy(error) && workingModel === model) workingModel = null;
+        if (busy(error) && working?.model === model) working = null;
         if (error instanceof ApiError && error.status === 429) limited.push(error);
         else if (busy(error)) busyOnes += 1;
         last = error;

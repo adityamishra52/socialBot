@@ -1,9 +1,9 @@
 import { renderBook, renderManuscript, STYLES } from "../../shared/render.ts";
 import { ANY_PLACEHOLDER, looksLikePlaceholder } from "../../shared/placeholders.ts";
-import { chapterLabel } from "../../shared/bookTypes.ts";
+import { bareTitle, chapterLabel } from "../../shared/bookTypes.ts";
 import { formatParagraph, formOfProject } from "../../shared/bookFormat.ts";
 
-// One list of blocks describes the whole document. The live preview, Print / PDF and the Word
+// One list of blocks describes the whole document. The live preview, the PDF and the Word
 // file are all made from it, so what you see on the right is what you download.
 
 export const PAGE_SIZES = {
@@ -162,7 +162,7 @@ export function buildBlocks(project) {
   const word = chapterLabel(o.book_type);
   r.chapters.forEach((chapter, index) => {
     const name = `${word} ${chapter.number || index + 1}`;
-    chapterTitle({ type: "chapter-title", label: name, text: chapter.title, toc: true });
+    chapterTitle({ type: "chapter-title", label: name, text: bareTitle(chapter.title), toc: true });
     if (creative) {
       creativeChapter(out, chapter, index, figures, form, layout);
       return;

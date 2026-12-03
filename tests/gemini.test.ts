@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generate, rateLimited, textModels, LITE_MODELS } from "../src/server/gemini";
+import { BUSY_MEMORY_MS, generate, priceUsage, rateFor, rateLimited, textModels, LITE_MODELS } from "../src/server/gemini";
 import { ApiError, RateLimitError } from "../src/server/errors";
 import { retryInfo } from "../src/server/http";
 
@@ -21,6 +21,35 @@ describe("Gemini fallbacks", () => {
     expect(data.candidates).toHaveLength(1);
     expect(called).toEqual(LITE_MODELS.slice(0, 3));
     expect(textModels().every((m) => /lite/.test(m))).toBe(true);
+  });
+
+  it("goes back to the cheaper main model a few minutes after a busy spell", async () => {
+    process.env.GEMINI_API_KEY = "test-key-not-real";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let mainBusy = true;
+      const called: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: any) => {
+        const model = String(url).split("/models/")[1].split(":")[0];
+        called.push(model);
+        if (model === LITE_MODELS[0] && mainBusy) return reply(503, { error: { code: 503, message: "high demand", status: "UNAVAILABLE" } });
+        if (model === LITE_MODELS[1]) return reply(503, { error: { code: 503, message: "high demand", status: "UNAVAILABLE" } });
+        return reply(200, { candidates: [{ content: { parts: [{ text: "{}" }] } }], modelVersion: model });
+      }));
+      await generate({ contents: [] });
+      expect(called.at(-1)).toBe(LITE_MODELS[2]);
+      called.length = 0;
+      await generate({ contents: [] }); // still busy on Google's side: straight to the fallback
+      expect(called).toEqual([LITE_MODELS[2]]);
+      mainBusy = false;
+      vi.setSystemTime(Date.now() + BUSY_MEMORY_MS + 1000);
+      called.length = 0;
+      await generate({ contents: [] });
+      expect(called).toEqual([LITE_MODELS[0]]);
+      expect(textModels()[0]).toBe(LITE_MODELS[0]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says plainly when every lite model is busy", async () => {
@@ -60,6 +89,13 @@ describe("Gemini fallbacks", () => {
     const failure = await generate({ contents: [] }).catch((e) => e);
     expect(failure).toBeInstanceOf(RateLimitError);
     expect(failure.retryAfter).toBe(21);
+  });
+
+  it("prices a lite-image picture at the image rate, not the text rate", () => {
+    delete process.env.GEMINI_BILLING_TIER;
+    const usage = priceUsage({ usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 1120 }, modelVersion: "gemini-3.1-flash-lite-image" }, "gemini-3.1-flash-lite-image", "image");
+    expect(usage.cost_usd).toBeCloseTo(0.0336 + 0.000025, 6);
+    expect(rateFor("gemini-3.1-flash-lite")![0]).toBe("gemini-3.1-flash-lite");
   });
 
   it("knows a daily limit won't renew in a minute", () => {

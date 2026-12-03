@@ -3,7 +3,7 @@ import { requestJson } from "./gemini";
 import { CITE, citedIds, citer, type Reference } from "../shared/render";
 import { countPlaceholders, wrongAboutPlaceholders } from "../shared/placeholders";
 import { clip, list, str } from "./text";
-import { BOOK_TYPES as TYPE_LIST, DIALOGUE_RULE, NARRATIONS, VOICES as VOICE_LIST, bookType, chapterLabel, chapterWords, unitsPerChapter, voiceDirection } from "../shared/bookTypes";
+import { BOOK_TYPES as TYPE_LIST, DIALOGUE_RULE, NARRATIONS, VOICES as VOICE_LIST, bareTitle, bookType, chapterLabel, chapterWords, unitsPerChapter, voiceDirection } from "../shared/bookTypes";
 import { rankSources } from "../shared/sourceMatch";
 
 // Writes journal manuscripts and books with a Gemini lite model, in small steps so every request
@@ -313,7 +313,7 @@ Plan exactly ${chapters} chapters of about ${chapterWords(options).toLocaleStrin
     if (offTopic.length >= ids.size) offTopic = [];
     const off = new Set(offTopic);
     const items = list(data.chapters, 32).filter((c) => c && str(c.title, 200)).map((c: any) => ({
-      title: str(c.title, 200), summary: str(c.summary, 800),
+      title: bareTitle(str(c.title, 200)), summary: str(c.summary, 800),
       sections: list(c.sections, 20).map((s: any) => str(typeof s === "string" ? s : s?.heading || s?.title || "", 200)).filter(Boolean),
       refs: list(c.refs, 40).filter((id) => typeof id === "string" && ids.has(id) && !off.has(id)),
     }));

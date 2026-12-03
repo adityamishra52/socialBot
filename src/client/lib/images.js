@@ -75,6 +75,31 @@ export async function uploadDataUrls(images) {
   return keys;
 }
 
+/**
+ * A figure's picture as PNG or JPEG bytes, for PDFs and e-books: a drawn (SVG) figure as a PNG,
+ * other picture types (WebP, GIF) redrawn as PNG. Null when it can't be fetched.
+ */
+export async function figureBytes(block) {
+  if (block.svg) return (await svgToPng(block.svg, 1400)).data;
+  if (!block.image) return null;
+  const response = await fetch(block.image);
+  if (!response.ok) return null;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes[0] === 0x89 || (bytes[0] === 0xff && bytes[1] === 0xd8)) return bytes;
+  const url = URL.createObjectURL(new Blob([bytes]));
+  try {
+    const image = await load(url);
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth || image.width;
+    canvas.height = image.naturalHeight || image.height;
+    canvas.getContext("2d").drawImage(image, 0, 0);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 /** An SVG figure as a PNG (for Word files). */
 export async function svgToPng(svg, width = 1520) {
   const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));

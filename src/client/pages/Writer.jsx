@@ -14,8 +14,10 @@ import { chartSvg, checkChart, sourceDataCsv, suggestCharts } from "../../shared
 import { readRows } from "../../shared/sheets.ts";
 import {
   BOOK_GROUPS, BOOK_TYPES, MAX_BOOK_WORDS, MAX_CHAPTERS, MAX_COMIC_PAGES, MIN_BOOK_WORDS, MIN_CHAPTERS, NARRATIONS, VOICES as VOICE_LIST,
-  bookForm, chapterLabel, chapterWords, comicPages, defaultVoice, partsOf, unitsPerChapter,
+  bareTitle, bookForm, chapterLabel, chapterWords, comicPages, defaultVoice, partsOf, unitsPerChapter,
 } from "../../shared/bookTypes.ts";
+import { needsBrowserPdf } from "../lib/publishKit.js";
+import { figureBytes } from "../lib/images.js";
 
 // Manuscript & Book Writer. Choose a manuscript or a book, give the topic, add proof material,
 // research published work between two dates (up to 100 titles to pick from), choose a writing
@@ -266,7 +268,7 @@ function Research({ mode, topic, from, to, onRange, state, setState }) {
 
 // --- Proof material ---
 
-function ProofMaterial({ sources, setSources, extraRefs, setExtraRefs }) {
+function ProofMaterial({ creative, sources, setSources, extraRefs, setExtraRefs }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState(null);
   const [link, setLink] = useState("");
@@ -300,7 +302,9 @@ function ProofMaterial({ sources, setSources, extraRefs, setExtraRefs }) {
   }
   return (
     <div>
-      <p className="lead">Upload your own evidence first: data, drafts, lab notes, PDFs of papers, a thesis, code. The AI treats it as authoritative. This step is optional.</p>
+      <p className="lead">{creative
+        ? "Add your own notes first: a draft, chapters you've written, character sheets, the world's history or rules, a plot outline. The AI keeps to their characters, names and events. This step is optional."
+        : "Upload your own evidence first: data, drafts, lab notes, PDFs of papers, a thesis, code. The AI treats it as authoritative. This step is optional."}</p>
       <label className="wr-drop">
         <Icon name="upload" size={22} />
         <span><strong>Upload proof material</strong><br /><small>PDF, Word (.docx), ZIP, Excel/CSV, text, Markdown or code. Read in your browser; up to 12 files.</small></span>
@@ -462,7 +466,7 @@ function BookEditor({ project, draft, setDraft, options, setOptions, part, setPa
         {creative && form !== "poetry" && <option value="characters">Characters page</option>}
         {(!creative || form === "poetry") && <option value="preface">{form === "poetry" ? "A note from the poet" : "Preface"}</option>}
         {creative ? (form === "story" && <option value="prologue">Prologue</option>) : <option value="introduction">Introduction</option>}
-        {chapters.map((c, i) => <option key={i} value={i}>{label} {i + 1}: {c.title}</option>)}
+        {chapters.map((c, i) => <option key={i} value={i}>{label} {i + 1}: {bareTitle(c.title)}</option>)}
         {creative ? (form === "story" && <option value="epilogue">Epilogue</option>) : <option value="conclusion">Conclusion</option>}
         {!creative && <option value="glossary">Glossary</option>}
         <option value="blurb">Back-cover blurb</option>
@@ -982,6 +986,7 @@ function Workspace({ initial, onClose, me }) {
   const [busy, setBusy] = useState("");
   const [zoom, setZoom] = useState(0.62);
   const [pageCount, setPageCount] = useState(0);
+  const [pdfNote, setPdfNote] = useState("");
   const [previewProject, setPreviewProject] = useState(initial);
   const pagesRef = useRef(null);
   const dirty = useRef(false);
@@ -1062,11 +1067,37 @@ function Workspace({ initial, onClose, me }) {
       setBusy("");
     }
   }
-  function print() {
+  // A real PDF file, typeset in the browser from the same layout as the preview. Scripts that join
+  // letters (Hindi, Bengali, Arabic...) can't be set by the PDF maker: for them the browser's own
+  // Save as PDF opens instead.
+  async function downloadPdf() {
+    setError(null);
+    setPdfNote("");
+    const doc = { ...project, draft, options };
+    const text = JSON.stringify(draft);
+    if (needsBrowserPdf(text)) {
+      setPdfNote("This text's script joins letters (as Hindi does), which the PDF maker can't set correctly, so your browser's print window opened: choose Save as PDF there.");
+      try {
+        printPages(pagesRef.current, draft.title || "Document", pageSize(options.layout));
+      } catch (failure) {
+        setError({ message: failure.message });
+      }
+      return;
+    }
+    setBusy("pdf");
     try {
-      printPages(pagesRef.current, draft.title || "Document", pageSize(options.layout));
+      const [{ buildPdf, PDF_FONTS }, { loadPdfFonts }, { guessLanguage }] = await Promise.all([
+        import("../lib/exportPdf.js"), import("../lib/pdfFonts.js"), import("../lib/exportEpub.js"),
+      ]);
+      const fonts = await loadPdfFonts(PDF_FONTS[options.layout?.font] || "tinos");
+      const built = await buildPdf(doc, { fonts, loadFigure: figureBytes, language: guessLanguage(text) });
+      const name = (draft.title || "document").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 60) || "document";
+      downloadBlob(new Blob([built.data], { type: "application/pdf" }), `${name}.pdf`);
+      if (built.warnings.length) setPdfNote(built.warnings.join(" "));
     } catch (failure) {
-      setError({ message: failure.message });
+      setError({ message: `The PDF couldn't be made: ${failure.message}` });
+    } finally {
+      setBusy("");
     }
   }
   const words = useMemo(() => {
@@ -1087,9 +1118,10 @@ function Workspace({ initial, onClose, me }) {
           </label>
         )}
         <button type="button" onClick={downloadWord} disabled={busy === "docx"}><Icon name="download" /> {busy === "docx" ? "Making…" : "Word"}</button>
-        <button type="button" onClick={print}><Icon name="doc" /> Print / PDF</button>
+        <button type="button" onClick={downloadPdf} disabled={busy === "pdf"}><Icon name="download" /> {busy === "pdf" ? "Making…" : "PDF"}</button>
       </div>
       <ErrorNote error={error} />
+      {pdfNote && <div className="note note-warn">{pdfNote}</div>}
       {project.warnings?.length > 0 && <div className="note note-warn"><ul>{project.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>}
       <div className="wr-split">
         <div className="wr-left card">
@@ -1111,7 +1143,7 @@ function Workspace({ initial, onClose, me }) {
                 <>
                   <label>{chapterLabel(options.book_type)} to revise</label>
                   <select value={typeof part === "number" ? part : 0} onChange={(e) => setPart(Number(e.target.value))}>
-                    {(draft.chapters || []).map((c, i) => <option key={i} value={i}>{chapterLabel(options.book_type)} {i + 1}: {c.title}</option>)}
+                    {(draft.chapters || []).map((c, i) => <option key={i} value={i}>{chapterLabel(options.book_type)} {i + 1}: {bareTitle(c.title)}</option>)}
                   </select>
                 </>
               )}
@@ -1230,7 +1262,7 @@ function DetailsStep({ mode, options, set, update, sources, asking, setAsking, c
 
 // --- Book length ---
 
-/** "About 50,000 words: 10 chapters of about 5,000 words, each written in 3 parts." */
+/** "About 50,000 words: 10 chapters of about 5,000 words, each written in 3 steps." */
 function bookSize(options) {
   const form = bookForm(options.book_type);
   const label = chapterLabel(options.book_type).toLowerCase();
@@ -1241,7 +1273,7 @@ function bookSize(options) {
   }
   const each = chapterWords(options);
   const parts = partsOf(unitsPerChapter(options), each, form).length;
-  return `About ${(each * chapters).toLocaleString()} words: ${chapters} ${label}s of about ${each.toLocaleString()} words${parts > 1 ? `, each written in ${parts} parts` : ""}.`;
+  return `About ${(each * chapters).toLocaleString()} words: ${chapters} ${label}s of about ${each.toLocaleString()} words${parts > 1 ? `, each written in ${parts} steps` : ""}.`;
 }
 
 function BookLength({ options, set, form, me }) {
@@ -1553,7 +1585,7 @@ export default function Writer({ me, active }) {
               )}
             </div>
           )}
-          {step === 2 && <ProofMaterial sources={sources} setSources={setSources} extraRefs={extraRefs} setExtraRefs={setExtraRefs} />}
+          {step === 2 && <ProofMaterial creative={creative} sources={sources} setSources={setSources} extraRefs={extraRefs} setExtraRefs={setExtraRefs} />}
           {step === 3 && (creative
             ? <p className="note">No research is needed for this kind of book: it is written from your idea, your brief and your notes. Choose <strong>Next</strong>.</p>
             : <Research mode={mode} topic={options.topic} from={options.from} to={options.to} onRange={set} state={research} setState={setResearch} />)}

@@ -111,6 +111,38 @@ describe("book PDF", () => {
     expect(a.y).toBeGreaterThan(b.y); // two lines, not one run-on line
   });
 
+  it("makes a manuscript's PDF with its title, authors, details and ruled tables", async () => {
+    const manuscript = {
+      mode: "manuscript", figures: [],
+      references: [{ id: "R1", kind: "article", title: "Fees and access", authors: [{ family: "Rao", given: "P" }], journal: "J Ed", year: "2022" }],
+      options: { style: "vancouver", authors: "P. Sharma, K. Iyer", affiliation: "Department of Education, Example University",
+        layout: { page_size: "a4", margin_top: 25, margin_bottom: 25, margin_inside: 25, margin_outside: 25, gutter: 0, font: "Times New Roman", font_size: 11, line_spacing: 1.5,
+          page_number_position: "bottom-center", page_number_start: 1 } },
+      draft: {
+        title: "School Fees and Attendance in Rural Schools", keywords: ["fees", "attendance"],
+        abstract: [{ heading: "Background", text: "Fees may keep children out of school." }],
+        sections: [{ heading: "Results", level: 1, paragraphs: ["Attendance rose after fees were waived (Table 1), as earlier work found [R1]."] }],
+        tables: [{ caption: "Attendance by district", columns: ["District", "Before (%)", "After (%)"],
+          rows: Array.from({ length: 60 }, (_, i) => [`District ${i + 1}`, String(60 + (i % 9)), String(70 + (i % 7))]), note: "Values are rounded." }],
+      },
+    };
+    const built = await buildPdf(manuscript, { fonts });
+    expect(built.warnings).toEqual([]);
+    const pages = await textOf(built.data);
+    const all = pages.map((p) => p.map((i) => i.text).join(" ")).join("\n");
+    for (const text of ["School Fees and Attendance in Rural Schools", "P. Sharma, K. Iyer", "Department of Education", "Keywords: fees; attendance",
+      "Table 1.", "Attendance by district", "District 60", "Values are rounded.", "References"]) expect(all).toContain(text);
+    expect(all).toContain("[1]");
+    // The table runs onto a second page and repeats its header there.
+    const withRows = pages.filter((p) => p.some((i) => /^District \d+$/.test(i.text)));
+    expect(withRows.length).toBeGreaterThan(1);
+    for (const page of withRows) expect(page.some((i) => i.text === "Before (%)")).toBe(true);
+    // Cells sit in their columns: "After (%)" values right of "Before (%)" values.
+    const row = pages.flat().filter((i) => i.y === pages.flat().find((j) => j.text === "District 5")!.y);
+    expect(row.map((i) => i.text)).toEqual(["District 5", "64", "74"]);
+    expect(row[0].x).toBeLessThan(row[1].x);
+  });
+
   it("knows which scripts need the browser's PDF", () => {
     expect(needsBrowserPdf("The AI boom")).toBe(false);
     expect(needsBrowserPdf("छठ पूजा")).toBe(true);

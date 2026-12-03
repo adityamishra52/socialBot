@@ -3,7 +3,7 @@ import "../src/server/app";
 import { writeBookStep } from "../src/server/routes-manuscript";
 import { comicSection, outlineStory, outlineUnits, poemSection, scriptParagraphs } from "../src/server/story";
 import { sectionWords } from "../src/server/writer";
-import { BOOK_TYPES, VOICES, chapterLabel, chapterWords, comicPages, defaultVoice, partsOf, unitsPerChapter } from "../src/shared/bookTypes";
+import { BOOK_TYPES, VOICES, bareTitle, chapterLabel, chapterWords, comicPages, defaultVoice, partsOf, unitsPerChapter } from "../src/shared/bookTypes";
 import { formatParagraph } from "../src/shared/bookFormat";
 import { chaptersFor, rankSources, termCounts } from "../src/shared/sourceMatch";
 import { buildBlocks } from "../src/client/lib/layout.js";
@@ -127,6 +127,22 @@ describe("story outlines", () => {
     expect(outlineUnits({ scenes: [{ description: "Mira digs" }, { scene: "The egg hatches" }] })).toEqual(["Mira digs", "The egg hatches"]);
     expect(outlineUnits({ sections: "1. Mira digs 2. The egg hatches 3. Hunters arrive" })).toEqual(["Mira digs", "The egg hatches", "Hunters arrive"]);
     expect(outlineUnits({ sections: 4 })).toEqual([]);
+  });
+
+  it("drops a label the model put before a chapter title, since the layout prints its own", () => {
+    expect(bareTitle("Chapter One: The Locked Hearth")).toBe("The Locked Hearth");
+    expect(bareTitle("Act I: The Analog Echo")).toBe("The Analog Echo");
+    expect(bareTitle("Part Twenty-Two - Rain")).toBe("Rain");
+    expect(bareTitle("Chapter 3. Smoke")).toBe("Smoke");
+    expect(bareTitle("Story 4 — The Well")).toBe("The Well");
+    expect(bareTitle("Chapter and Verse")).toBe("Chapter and Verse");
+    expect(bareTitle("Part One")).toBe("Part One");
+    expect(bareTitle("Act of Mercy: A Beginning")).toBe("Act of Mercy: A Beginning");
+    expect(bareTitle("Part Civil: War")).toBe("Part Civil: War");
+    expect(bareTitle("Book XIV: Ashes")).toBe("Ashes");
+    const { blocks } = buildBlocks({ mode: "book", references: [], figures: [], options: { book_type: "screenplay", layout: { toc: false, title_page: false, copyright_page: false } },
+      draft: { title: "Echo", chapters: [{ number: 1, title: "Act I: The Analog Echo", sections: [{ heading: "INT. BOOTH - NIGHT", paragraphs: ["Rain."] }] }] } });
+    expect(blocks.find((b: any) => b.type === "chapter-title")).toMatchObject({ label: "Part 1", text: "The Analog Echo" });
   });
 
   it("asks again when the outline gives a chapter no scenes", async () => {

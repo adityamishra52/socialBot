@@ -110,6 +110,17 @@ export function chapterLabel(type: string) {
   return "Chapter";
 }
 
+const NUMBER_WORD = "(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?";
+const LABELLED = new RegExp(`^\\s*(?:chapter|act|part|story|book|section|scene)\\s+(?:\\d{1,3}|(?=[ivx])x{0,3}(?:ix|iv|v?i{0,3})\\b|${NUMBER_WORD})\\s*[:.\\-–—]\\s*(?=\\S)`, "i");
+
+/**
+ * A chapter title without a label the model put in front ("Chapter One: The Locked Hearth",
+ * "Act I - The Signal"): the layout prints "Chapter 1" above the title itself.
+ */
+export function bareTitle(title: string) {
+  return String(title || "").replace(LABELLED, "").trim();
+}
+
 // Length. The author asks for a whole book; each chapter gets its share and is written in parts
 // of about PART_WORDS until it reaches it.
 export const MIN_BOOK_WORDS = 3000;

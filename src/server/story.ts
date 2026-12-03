@@ -2,7 +2,7 @@ import { ConfigError, GenerationError } from "./errors";
 import { requestJson } from "./gemini";
 import { list, str } from "./text";
 import { sourcesBlock } from "./writer";
-import { DIALOGUE_RULE, NARRATIONS, bookType, chapterLabel, chapterWords, comicPages, unitsPerChapter, voiceDirection } from "../shared/bookTypes";
+import { DIALOGUE_RULE, NARRATIONS, bareTitle, bookType, chapterLabel, chapterWords, comicPages, unitsPerChapter, voiceDirection } from "../shared/bookTypes";
 import { rankSources } from "../shared/sourceMatch";
 
 // Creative books: novels and short stories, screenplays and stage plays, poetry collections and
@@ -87,7 +87,7 @@ ${form === "comic" ? '- "art_style": one sentence fixing the drawing style and c
 ${ORIGINAL_RULE}`;
   return requestJson(prompt, (data) => {
     const items = list(data.chapters, 32).filter((c) => c && str(c.title, 200)).map((c: any) => ({
-      title: str(c.title, 200), summary: str(c.summary, 1200), pov: str(c.pov, 120),
+      title: bareTitle(str(c.title, 200)), summary: str(c.summary, 1200), pov: str(c.pov, 120),
       sections: outlineUnits(c), refs: [],
     }));
     if (items.length < Math.min(2, chapters)) throw new GenerationError(`The outline needs ${chapters} chapters`);
