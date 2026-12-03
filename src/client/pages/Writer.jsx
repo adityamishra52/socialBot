@@ -1254,7 +1254,7 @@ function BookLength({ options, set, form, me }) {
         <NumberField label={`${label}s`} value={options.chapters} min={MIN_CHAPTERS} max={MAX_CHAPTERS} onChange={(v) => set({ chapters: v })} />
         {form === "comic"
           ? <NumberField label="Pages per chapter" value={options.pages_per_chapter} min={2} max={20} onChange={(v) => set({ pages_per_chapter: v })} />
-          : <NumberField label="Book length" value={options.total_words} min={MIN_BOOK_WORDS} max={MAX_BOOK_WORDS} step={1000} suffix="words" onChange={(v) => set({ total_words: v })} />}
+          : <NumberField label="Book length (words)" value={options.total_words} min={MIN_BOOK_WORDS} max={MAX_BOOK_WORDS} step={1000} onChange={(v) => set({ total_words: v })} />}
       </div>
       <p className="muted-text">
         {bookSize(options)}
