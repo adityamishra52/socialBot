@@ -384,6 +384,7 @@ export function renderBook(book: any, refs: Reference[], style: string, options:
   return {
     title: book?.title || options.book_name || "", subtitle: book?.subtitle || options.subtitle || "", preface: book?.preface || "",
     introduction: book?.introduction || "", conclusion: book?.conclusion || "", glossary: book?.glossary || [], blurb: book?.blurb || "",
+    prologue: book?.prologue || "", epilogue: book?.epilogue || "", characters: book?.characters || [],
     chapters: rendered, references: perChapter ? [] : global.list(), style, word_count: wordsIn(book),
   };
 }

@@ -46,6 +46,15 @@ label.button:hover { border-color: #a1a1aa; }
 .wr-sources { list-style: none; padding: 0; margin: 0.75rem 0 0; display: grid; gap: 0.35rem; }
 .wr-sources li { display: flex; align-items: center; gap: 0.5rem; }
 .wr-sources li button { margin-left: auto; }
+/* The workspace's Sources tab. */
+.wr-src-list { list-style: none; padding: 0; margin: 0.5rem 0 1rem; display: grid; gap: 0.6rem; }
+.wr-src-list li { border: 1px solid var(--hairline); border-radius: 10px; padding: 0.6rem 0.75rem; display: grid; gap: 0.35rem; min-width: 0; }
+.wr-src-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; min-width: 0; overflow-wrap: anywhere; }
+.wr-src-head > button { margin-left: auto; }
+.wr-src-preview { margin: 0; font-size: 0.85em; overflow-wrap: anywhere; }
+.wr-src-chapters { display: inline-flex; flex-wrap: wrap; gap: 0.3rem; }
+.wr-src-chapters .chip { padding: 0.1rem 0.55rem; font-size: 0.8em; }
+.wr-sources-panel > input { margin-bottom: 0.4rem; }
 .wr-voices { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.5rem; margin: 0.4rem 0 1rem; }
 .wr-voice { display: grid; justify-items: start; text-align: left; gap: 0.2rem; min-height: 76px; font-weight: 600; }
 .wr-voice small { color: var(--muted); font-weight: 500; }
@@ -103,6 +112,18 @@ label.button:hover { border-color: #a1a1aa; }
 .pv-doc p { margin: 0; }
 .pv-p { text-indent: var(--indent); margin-bottom: var(--gap) !important; }
 .pv-p.cont { text-indent: 0; }
+/* Creative books: scene breaks, screenplay lines, verse and comic scripts (shared/bookFormat.ts). */
+.pv-v { text-indent: 0; }
+.pv-v.v-break { text-align: center !important; letter-spacing: 0.3em; margin: 0.6em 0 !important; }
+.pv-v.v-action { text-align: left !important; margin-top: 0.6em; }
+.pv-v.v-character { text-align: left !important; padding-left: 36%; margin: 0.8em 0 0 !important; text-transform: uppercase; }
+.pv-v.v-paren { text-align: left !important; padding: 0 30% 0 28%; font-style: italic; margin: 0 !important; }
+.pv-v.v-dialogue { text-align: left !important; padding: 0 18%; margin-top: 0 !important; }
+.pv-v.v-transition { text-align: right !important; margin-top: 0.6em; }
+.pv-v.v-verse { text-align: left !important; white-space: pre-line; margin: 0.7em 0 0 !important; }
+.pv-v.v-panel { text-align: left !important; margin-top: 0.7em; }
+.pv-v.v-caption { text-align: left !important; padding-left: 6%; font-style: italic; }
+.pv-v.v-speech { text-align: left !important; padding-left: 6%; }
 .pv-p.drop::first-letter { float: left; font-size: 3.1em; line-height: 0.85; padding: 0.06em 0.08em 0 0; font-weight: 700; }
 .pv-doc-title { font-size: 1.6em; line-height: 1.25; text-align: center; margin: 0 0 0.6em; }
 .pv-authors { text-align: center; margin-bottom: 0.8em !important; }

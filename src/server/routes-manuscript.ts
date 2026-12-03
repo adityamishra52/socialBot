@@ -9,8 +9,13 @@ import { corpusOf, drawnFigure, freeImage, lookupBook, readJournal, readRepo, re
 import { aiRun, usageForIds, usageJson } from "./usage";
 import {
   ARTICLE_TYPES, BOOK_TYPES, VOICES, detailQuestions, fillGaps, finishBook, finishManuscript, outlineBook, planManuscript, researchQueries, deeperQueries, review, revise,
-  suggestFigures, writeChapter, writeManuscriptPart,
+  extendChapter, sectionWords, suggestFigures, writeChapter, writeManuscriptPart,
 } from "./writer";
+import { comicArtPrompt, finishStory, outlineStory, writeStoryPart } from "./story";
+import { imageModel, makeImage } from "./gemini";
+import { MAX_BOOK_WORDS, MAX_CHAPTERS, MIN_BOOK_WORDS, MIN_CHAPTERS, NARRATIONS, bookForm, chapterLabel, chapterWords, partsOf } from "../shared/bookTypes";
+import { chaptersFor, termCounts } from "../shared/sourceMatch";
+import { CITE, citedIds } from "../shared/render";
 import { STYLES, wordsIn } from "../shared/render";
 import { checkChart, chartSvg } from "../shared/charts";
 import { applyTexts, countPlaceholders, fillPlaceholders, findPlaceholders, guessValues, placeholderKey, placeholderSpots } from "../shared/placeholders";
@@ -20,6 +25,10 @@ import { applyTexts, countPlaceholders, fillPlaceholders, findPlaceholders, gues
 
 const PLAIN = ["user_id", "mode", "status", "title", "created_at", "updated_at", "word_count", "figure_keys", "type_label", "voice", "locked_until"];
 const SECTIONS_PER_CALL = 2;
+const MAX_TOPUPS = 2; // calls that lengthen a chapter still clearly short after its parts
+const ART_PER_STEP = 2; // comic page pictures drawn per step (in parallel)
+const MAX_FIGURES = 30;
+const MAX_COMIC_FIGURES = 60;
 const MAX_SOURCES_CHARS = 80_000;
 
 const PAGE_SIZES: Record<string, [number, number]> = {
@@ -83,16 +92,21 @@ function projectOptions(raw: any, mode: string) {
     layout: layoutOptions(r.layout, mode), affiliation: text("affiliation", 2000), email: text("email", 200), acknowledgements: text("acknowledgements", 2000), facts,
   };
   if (mode === "book") {
-    return {
+    const book = {
       ...common, book_name: String(r.book_name || "").trim().slice(0, 200), subtitle: String(r.subtitle || "").trim().slice(0, 300),
       publisher: String(r.publisher || "").slice(0, 200), edition: String(r.edition || "").slice(0, 60), isbn: String(r.isbn || "").replace(/[^\dXx-]/g, "").slice(0, 20),
       year: String(r.year || new Date().getFullYear()).slice(0, 4), book_type: pick(r.book_type, BOOK_TYPES, "academic"), audience: String(r.audience || "").slice(0, 200),
-      chapters: Math.round(clampNumber(r.chapters, 3, 20, 8)), words_per_chapter: Math.round(clampNumber(r.words_per_chapter, 800, 5000, 2500)),
+      chapters: Math.round(clampNumber(r.chapters, MIN_CHAPTERS, MAX_CHAPTERS, 8)),
+      // The whole book's length; each chapter gets its share (older clients sent words per chapter).
+      total_words: Math.round(clampNumber(r.total_words ?? (Number(r.chapters) || 8) * (Number(r.words_per_chapter) || 2500), MIN_BOOK_WORDS, MAX_BOOK_WORDS, 20_000)),
+      narration: pick(r.narration, NARRATIONS, "third_close"), prologue: flag(r.prologue, false), epilogue: flag(r.epilogue, false), cast: flag(r.cast, true),
+      pages_per_chapter: Math.round(clampNumber(r.pages_per_chapter, 2, 20, 6)),
       preface: flag(r.preface, true), introduction: flag(r.introduction, false), conclusion: flag(r.conclusion, true), glossary: flag(r.glossary, true),
       learning_objectives: flag(r.learning_objectives, r.book_type === "textbook"), key_points: flag(r.key_points, true), chapter_summary: flag(r.chapter_summary, true),
       review_questions: flag(r.review_questions, r.book_type === "textbook"), case_studies: flag(r.case_studies, false), key_terms: flag(r.key_terms, true),
       references_placement: pick(r.references_placement, ["book", "chapter"], "book"), dedication: String(r.dedication || "").slice(0, 600),
     };
+    return { ...book, words_per_chapter: chapterWords(book) };
   }
   return {
     ...common, type: pick(r.type, ARTICLE_TYPES, "original"), length: pick(r.length, ["short", "standard", "long"], "standard"),
@@ -103,17 +117,35 @@ function projectOptions(raw: any, mode: string) {
   };
 }
 
-function cleanSources(raw: unknown) {
-  let total = 0;
+/** The author's own material (files, links, notes), within the size budget left (`used` characters taken). */
+function cleanSources(raw: unknown, used = 0, max = 12) {
+  let total = used;
   const sources: any[] = [];
-  for (const s of Array.isArray(raw) ? raw.slice(0, 12) : []) {
+  for (const s of Array.isArray(raw) ? raw.slice(0, max) : []) {
     if (!s || typeof s !== "object" || typeof s.text !== "string" || !s.text.trim()) continue;
     const text = s.text.slice(0, Math.max(0, Math.min(40_000, MAX_SOURCES_CHARS - total)));
     if (!text) break;
     total += text.length;
-    sources.push({ kind: String(s.kind || "text").slice(0, 20), label: String(s.label || "Material").slice(0, 160), text, url: typeof s.url === "string" ? s.url.slice(0, 1000) : "" });
+    sources.push({ kind: String(s.kind || "text").slice(0, 20), label: String(s.label || "Material").slice(0, 160), text, url: typeof s.url === "string" ? s.url.slice(0, 1000) : "", added_at: now() });
   }
   return sources;
+}
+
+const MAX_BOOK_SOURCES = 20;
+
+/** Each chapter's text (for matching sources) and the references each chapter cites. */
+function sourceUse(project: any) {
+  if (project.mode !== "book" || project.status !== "ready") return { sources: [] as any[], references: {} as Record<string, number[]> };
+  const chapters: any[] = project.draft?.chapters || [];
+  const texts = chapters.map((c) => [c.title, ...(c.sections || []).flatMap((s: any) => [s.heading, ...(s.paragraphs || [])])].join("\n"));
+  const counts = texts.map((t) => termCounts(t));
+  const references: Record<string, number[]> = {};
+  texts.forEach((text, i) => {
+    for (const match of text.matchAll(new RegExp(CITE.source, "g"))) {
+      for (const id of citedIds(match[1])) if (!(references[id] || []).includes(i + 1)) references[id] = [...(references[id] || []), i + 1];
+    }
+  });
+  return { sources: (project.sources || []).map((s: any) => chaptersFor(s.text || "", counts)), references };
 }
 
 async function owned(userId: ObjectId, id: string) {
@@ -132,10 +164,21 @@ async function save(project: any) {
   await touchFiles(project.figure_keys);
 }
 
+/** The calls a chapter is written in. */
+function chapterParts(project: any, index: number) {
+  const form = bookForm(project.options.book_type);
+  const units = project.plan?.chapters?.[index]?.sections?.length || 1;
+  return partsOf(units, chapterWords(project.options), form);
+}
+
 function totalSteps(project: any) {
-  const parts = project.mode === "book" ? (project.plan?.chapters?.length || project.options.chapters)
+  const chapters = project.plan?.chapters?.length || project.options.chapters;
+  const parts = project.mode === "book"
+    ? (project.plan ? project.plan.chapters.reduce((n: number, _: any, i: number) => n + chapterParts(project, i).length, 0) + (project.topups_total || 0) : chapters)
     : Math.ceil((project.plan?.outline?.length || 6) / SECTIONS_PER_CALL);
-  const figures = project.mode !== "book" && project.options.figures !== "none" ? 1 : 0;
+  const art = project.mode === "book" && bookForm(project.options.book_type) === "comic" && imageModel()
+    ? Math.ceil(((project.figure_plans || []).length || chapters * 4) / ART_PER_STEP) : 0;
+  const figures = (project.mode !== "book" && project.options.figures !== "none" ? 1 : 0) + art;
   return (project.options.journal_url ? 1 : 0) + 1 + parts + 1 + figures + Math.max(1, project.gap_rounds || 0);
 }
 
@@ -144,12 +187,29 @@ function stepLabel(project: any) {
   if (stage === "journal") return "Reading the journal's author guidelines";
   if (stage === "plan") return project.mode === "book" ? "Planning the chapters" : "Planning the manuscript";
   if (stage === "write") {
-    if (project.mode === "book") return `Writing chapter ${(project.cursor || 0) + 1} of ${project.plan.chapters.length}: ${project.plan.chapters[project.cursor || 0]?.title || ""}`;
+    if (project.mode === "book") {
+      const index = project.cursor || 0;
+      const label = chapterLabel(project.options.book_type).toLowerCase();
+      const parts = chapterParts(project, index).length;
+      const title = project.plan.chapters[index]?.title || "";
+      if ((project.part || 0) >= parts) return `Lengthening ${label} ${index + 1} of ${project.plan.chapters.length}: ${title}`;
+      return `Writing ${label} ${index + 1} of ${project.plan.chapters.length}${parts > 1 ? `, part ${(project.part || 0) + 1} of ${parts}` : ""}: ${title}`;
+    }
     const outline = project.plan.outline;
     return `Writing ${outline.slice(project.cursor || 0, (project.cursor || 0) + SECTIONS_PER_CALL).map((s: any) => s.heading).join(" and ")}`;
   }
-  if (stage === "finish") return project.mode === "book" ? "Writing the preface, conclusion and glossary" : "Writing the abstract, tables and declarations";
-  if (stage === "figures") return "Drawing the figures";
+  if (stage === "finish") {
+    if (project.mode !== "book") return "Writing the abstract, tables and declarations";
+    return bookForm(project.options.book_type) === "nonfiction" ? "Writing the preface, conclusion and glossary" : "Writing the back-cover blurb and the finishing pages";
+  }
+  if (stage === "figures") {
+    if (project.mode === "book") {
+      const plans = project.figure_plans || [];
+      const at = project.art_cursor || 0;
+      return `Drawing the comic's pages ${at + 1}-${Math.min(plans.length, at + ART_PER_STEP)} of ${plans.length}`;
+    }
+    return "Drawing the figures";
+  }
   if (stage === "gaps") return "Checking that no detail is left as a placeholder";
   return "";
 }
@@ -183,11 +243,16 @@ async function gapRound(project: any, details = "") {
 
 export function projectJson(project: any, origin: string, usage: any[] = []) {
   const figures = (project.figures || []).map((f: any, i: number) => ({ ...f, number: i + 1, image: f.key ? publicFileUrl(origin, f.key, 6) : null }));
+  const use = sourceUse(project);
   return {
     id: String(project._id), mode: project.mode, status: project.status, stage: project.stage, title: project.title || "", options: project.options,
     progress: { done: project.steps_done || 0, total: project.status === "ready" ? project.steps_done || 0 : totalSteps(project), label: project.status === "writing" ? stepLabel(project) : "" },
     error: project.error || null, hint: project.hint || null, warnings: project.warnings || [],
-    sources: (project.sources || []).map((s: any) => ({ kind: s.kind, label: s.label, url: s.url || "", chars: (s.text || "").length })),
+    sources: (project.sources || []).map((s: any, i: number) => ({
+      kind: s.kind, label: s.label, url: s.url || "", chars: (s.text || "").length, preview: String(s.text || "").slice(0, 280),
+      added_at: s.added_at ? new Date(s.added_at).toISOString() : null, later: Boolean(s.later), chapters: use.sources[i] || [],
+    })),
+    reference_use: use.references,
     references: project.references || [], plan: project.plan || null, journal: project.plan?.journal || null, draft: project.draft || null, figures,
     style: project.options.style, review: project.review || null, can_undo: Boolean(project.previous),
     revisions: (project.revisions || []).map((r: any) => ({ note: r.note, at: r.at ? new Date(r.at).toISOString() : null })),
@@ -236,6 +301,102 @@ async function makeFigure(userId: ObjectId, plan: any, corpus: string, used: Set
   return { source: "free", key, caption: plan.caption, after: plan.after || "", credit: image.credit, license: image.license, origin: image.origin, width: image.width, height: image.height };
 }
 
+/** The chapter's word target was met, or lengthening it was tried enough: warn if short and move on. */
+function finishChapter(project: any) {
+  const form = bookForm(project.options.book_type);
+  const chapter = project.draft.chapters[project.cursor];
+  const target = chapterWords(project.options);
+  const written = sectionWords(chapter.sections);
+  const label = chapterLabel(project.options.book_type);
+  if (form !== "comic" && form !== "poetry" && written < target * 0.75) {
+    project.warnings = [...(project.warnings || []), `${label} ${project.cursor + 1} has ${written.toLocaleString("en-US")} words (you asked for about ${target.toLocaleString("en-US")}). To lengthen it, open "Revise with AI", choose it and ask: "Expand every scene or section with more detail".`];
+  }
+  if (form === "comic") {
+    // One picture per page, drawn after the whole script is written.
+    for (const section of chapter.sections) {
+      if (section.art) project.figure_plans = [...(project.figure_plans || []), { type: "art", chapter: project.cursor, after: section.heading, art: section.art, text: section.paragraphs.join(" ").slice(0, 1500) }];
+      delete section.art;
+    }
+  }
+  project.cursor += 1;
+  project.part = 0;
+  project.topups = 0;
+  if (project.cursor >= project.plan.chapters.length) project.stage = "finish";
+}
+
+/**
+ * One call of a book chapter: the next part of its sections (scenes, poems, pages); once all parts
+ * are written and the chapter is still clearly short of its share of the book, a call that
+ * lengthens it (up to MAX_TOPUPS). Then the next chapter.
+ */
+export async function writeBookStep(project: any) {
+  const index = project.cursor;
+  const form = bookForm(project.options.book_type);
+  const parts = chapterParts(project, index);
+  const part = project.part || 0;
+  const target = chapterWords(project.options);
+  const chapterPlan = project.plan.chapters[index];
+  if (part < parts.length) {
+    const last = part === parts.length - 1;
+    const current = part ? project.draft.chapters[index] : null;
+    const done = current?.sections || [];
+    if (form === "nonfiction") {
+      const written = await writeChapter(project, index, parts[part], { last, done });
+      if (!current) project.draft.chapters[index] = written;
+      else {
+        current.sections.push(...written.sections);
+        if (last) for (const key of ["objectives", "key_points", "summary", "questions", "key_terms", "case_study"]) current[key] = (written as any)[key];
+      }
+    } else {
+      const written = await writeStoryPart(project, index, parts[part], { last, done });
+      const chapter = current || { number: index + 1, title: chapterPlan.title, sections: [] as any[], recap: "" };
+      chapter.sections.push(...written.sections);
+      if (last) chapter.recap = written.recap;
+      project.draft.chapters[index] = chapter;
+    }
+    project.part = part + 1;
+    if (project.part < parts.length) return;
+  } else {
+    const missing = target - sectionWords(project.draft.chapters[index].sections);
+    const additions = await extendChapter(project, index, missing);
+    const chapter = project.draft.chapters[index];
+    for (const [i, paragraphs] of Object.entries(additions)) chapter.sections[Number(i)]?.paragraphs.push(...paragraphs);
+    project.topups = (project.topups || 0) + 1;
+    project.topups_total = (project.topups_total || 0) + 1;
+  }
+  const short = form !== "comic" && form !== "poetry" && sectionWords(project.draft.chapters[index].sections) < target * 0.85;
+  if (short && (project.topups || 0) < MAX_TOPUPS) return; // The next step lengthens it.
+  finishChapter(project);
+}
+
+/** Draw the next comic pages' pictures (ART_PER_STEP at a time); a failed one is skipped, never retried. */
+async function drawComicPages(project: any) {
+  const plans = project.figure_plans || [];
+  const at = project.art_cursor || 0;
+  const batch = plans.slice(at, at + ART_PER_STEP);
+  project.figures = project.figures || [];
+  const room = MAX_COMIC_FIGURES - project.figures.length;
+  const results = await Promise.allSettled(batch.slice(0, Math.max(0, room)).map(async (plan: any) => {
+    const image = await makeImage([{ text: comicArtPrompt(project.plan, project.options, plan.art, plan.text) }], "3:4");
+    const key = await storeBuffer(project.user_id, "image", image.mime, image.data, "figure");
+    return { source: "ai", key, caption: "", credit: "AI illustration", license: "ai", chapter: plan.chapter, after: plan.after, comic: true };
+  }));
+  let failed = 0;
+  for (const result of results) {
+    if (result.status === "fulfilled") project.figures.push(result.value);
+    else {
+      failed += 1;
+      console.warn("A comic page picture failed:", redact(result.reason));
+    }
+  }
+  if (failed) project.art_failed = (project.art_failed || 0) + failed;
+  project.art_cursor = at + batch.length;
+  if (project.art_cursor >= plans.length || room <= 0) {
+    if (project.art_failed) project.warnings = [...(project.warnings || []), `${project.art_failed} comic page picture(s) couldn't be drawn. Use "Figures" to add a picture to those pages.`];
+    project.stage = "gaps";
+  }
+}
+
 /** One step of writing. Returns after one stage. */
 async function runStep(project: any, origin: string) {
   const stage = project.stage;
@@ -251,26 +412,21 @@ async function runStep(project: any, origin: string) {
     return;
   }
   if (stage === "plan") {
-    project.plan = project.mode === "book" ? await outlineBook(project) : await planManuscript(project, project.journal_text || "");
+    const creative = project.mode === "book" && bookForm(project.options.book_type) !== "nonfiction";
+    project.plan = project.mode === "book" ? (creative ? await outlineStory(project) : await outlineBook(project)) : await planManuscript(project, project.journal_text || "");
     if (project.mode !== "book" && project.plan.journal?.reference_style && !project.options.style_chosen) project.options.style = project.plan.journal.reference_style;
     project.draft = project.mode === "book"
       ? { title: project.plan.title, subtitle: project.plan.subtitle, chapters: [] }
       : { title: project.plan.title, sections: [] };
     project.cursor = 0;
+    project.part = 0;
+    project.topups = 0;
     project.stage = "write";
     return;
   }
   if (stage === "write") {
     if (project.mode === "book") {
-      const chapter = await writeChapter(project, project.cursor);
-      project.draft.chapters[project.cursor] = chapter;
-      const written = chapter.sections.reduce((n: number, s: any) => n + s.paragraphs.join(" ").split(/\s+/).filter(Boolean).length, 0);
-      const target = Number(project.options.words_per_chapter) || 2500;
-      if (written < target * 0.7) {
-        project.warnings = [...(project.warnings || []), `Chapter ${project.cursor + 1} has ${written.toLocaleString("en-US")} words (you asked for about ${target.toLocaleString("en-US")}). To lengthen it, open "Revise with AI", choose the chapter and ask: "Expand every section with more detail and examples".`];
-      }
-      project.cursor += 1;
-      if (project.cursor >= project.plan.chapters.length) project.stage = "finish";
+      await writeBookStep(project);
     } else {
       const indices = Array.from({ length: SECTIONS_PER_CALL }, (_, i) => project.cursor + i).filter((i) => i < project.plan.outline.length);
       const sections = await writeManuscriptPart(project, indices);
@@ -282,8 +438,13 @@ async function runStep(project: any, origin: string) {
   }
   if (stage === "finish") {
     if (project.mode === "book") {
-      Object.assign(project.draft, await finishBook(project));
-      project.stage = "gaps";
+      const form = bookForm(project.options.book_type);
+      if (form === "nonfiction") Object.assign(project.draft, await finishBook(project));
+      else Object.assign(project.draft, await finishStory(project));
+      const art = form === "comic" && (project.figure_plans || []).length;
+      if (art && !imageModel()) project.warnings = [...(project.warnings || []), "AI pictures are switched off on this server, so the comic has its script but no page pictures."];
+      project.art_cursor = 0;
+      project.stage = art && imageModel() ? "figures" : "gaps";
     } else {
       const finished = await finishManuscript(project);
       const { figure_plans, ...rest } = finished;
@@ -314,6 +475,10 @@ async function runStep(project: any, origin: string) {
       project.warnings = [...(project.warnings || []), `${left.reduce((n, p) => n + p.count, 0)} placeholder(s) are still marked in yellow. Open "Revise with AI" and use "Fill in details" to replace them.`];
     }
     project.stage = "done";
+    return;
+  }
+  if (stage === "figures" && project.mode === "book") {
+    await drawComicPages(project);
     return;
   }
   if (stage === "figures") {
@@ -431,9 +596,13 @@ export const routes: Route[] = [
       const wanted = new Set(Array.isArray(data.selected) ? data.selected.filter((id: unknown) => typeof id === "string") : []);
       if (research) works = unpack(research).works.filter((w: Work) => wanted.has(w.id!));
     }
-    const extra = (Array.isArray(data.extra_references) ? data.extra_references : []).slice(0, 20).filter((r: any) => r && typeof r.title === "string");
+    // References the author added themselves (a book by ISBN...) are shown as their own sources.
+    const extra = (Array.isArray(data.extra_references) ? data.extra_references : []).slice(0, 20).filter((r: any) => r && typeof r.title === "string")
+      .map((r: any) => ({ ...r, own: true }));
     const references = [...works, ...extra].slice(0, 120).map((ref: any, i: number) => ({ ...ref, id: `R${i + 1}` }));
-    if (!references.length && !sources.length && !options.brief) throw new ConfigError("Select some research titles or add proof material first.");
+    // Novels, scripts, poetry and comics are written from the idea alone; non-fiction needs evidence.
+    const creative = mode === "book" && bookForm(options.book_type) !== "nonfiction";
+    if (!creative && !references.length && !sources.length && !options.brief) throw new ConfigError("Select some research titles or add proof material first.");
     const project: any = {
       user_id: user._id, mode, status: "writing", stage: options.journal_url && mode !== "book" ? "journal" : "plan", steps_done: 0, title: options.book_name || options.topic.slice(0, 120),
       type_label: mode === "book" ? "Book" : ARTICLE_TYPES[options.type].label, voice: options.voice, options, sources, references, warnings: [], usage_ids: [],
@@ -559,7 +728,7 @@ export const routes: Route[] = [
   ["POST", "/api/manuscript/:id/figures", "user", async ({ params, body, user, origin }) => {
     const project = await owned(user._id, params.id);
     if (!project.draft) throw new ConfigError("Write the draft first.");
-    if ((project.figures || []).length >= 30) throw new ConfigError("This project already has the most figures allowed.");
+    if ((project.figures || []).length >= (bookForm(project.options?.book_type) === "comic" ? MAX_COMIC_FIGURES : MAX_FIGURES)) throw new ConfigError("This project already has the most figures allowed.");
     const data = await body();
     const caption = String(data.caption || "").split(/\s+/).join(" ").slice(0, 600);
     const after = String(data.after || "").slice(0, 200);
@@ -606,6 +775,33 @@ export const routes: Route[] = [
     if (!Number.isInteger(index) || index < 0 || index >= (project.figures || []).length) throw new ConfigError("That figure wasn't found.");
     project.figures.splice(index, 1);
     project.draft = renumberFigures(project.draft, index + 1);
+    await save(project);
+    return respond(project, origin);
+  }],
+  // The Sources tab: the author adds their own material to a written project (a file read in the
+  // browser, a link read with /api/sources/read, or notes). AI revisions and fills use it from then
+  // on, best-matching first.
+  ["POST", "/api/manuscript/:id/sources", "user", async ({ params, body, user, origin }) => {
+    const project = await owned(user._id, params.id);
+    if (project.status === "writing") throw new ConfigError("Wait until writing finishes.");
+    const existing: any[] = project.sources || [];
+    if (existing.length >= MAX_BOOK_SOURCES) throw new ConfigError(`This project already has ${MAX_BOOK_SOURCES} sources.`, "Remove one you no longer need first.");
+    const used = existing.reduce((n, s) => n + String(s.text || "").length, 0);
+    const [added] = cleanSources([await body()], used, 1);
+    if (!added) {
+      throw new ConfigError(used >= MAX_SOURCES_CHARS ? "The project's sources already hold the most text allowed." : "That source has no text to use.",
+        used >= MAX_SOURCES_CHARS ? "Remove a source you no longer need first." : "Paste the text, or choose a file with selectable text.");
+    }
+    project.sources = [...existing, { ...added, later: true }];
+    await save(project);
+    return json(await respond(project, origin), 201);
+  }],
+  ["DELETE", "/api/manuscript/:id/sources/:n", "user", async ({ params, user, origin }) => {
+    const project = await owned(user._id, params.id);
+    if (project.status === "writing") throw new ConfigError("Wait until writing finishes.");
+    const index = Number(params.n);
+    if (!Number.isInteger(index) || index < 0 || index >= (project.sources || []).length) throw new ConfigError("That source wasn't found.");
+    project.sources.splice(index, 1);
     await save(project);
     return respond(project, origin);
   }],

@@ -52,6 +52,17 @@ th, td { border-bottom: 1px solid #bbb; padding: 0.2em 0.4em; text-align: left; 
 .note { text-indent: 0; font-size: 0.9em; }
 .ref { text-indent: -1.5em; padding-left: 1.5em; font-size: 0.92em; margin-bottom: 0.4em; text-align: left; }
 .gloss { text-indent: 0; margin-bottom: 0.5em; }
+p.v-break { text-align: center; text-indent: 0; margin: 0.8em 0; letter-spacing: 0.3em; }
+p.v-action, p.v-transition, p.v-panel, p.v-caption, p.v-speech, p.v-verse, p.v-character, p.v-paren, p.v-dialogue { text-indent: 0; text-align: left; }
+p.v-action { margin-top: 0.6em; }
+p.v-character { margin: 0.8em 0 0 36%; text-transform: uppercase; }
+p.v-paren { margin: 0 30% 0 28%; font-style: italic; }
+p.v-dialogue { margin: 0 18%; }
+p.v-transition { text-align: right; margin-top: 0.6em; }
+p.v-verse { margin-top: 0.8em; }
+p.v-panel { margin-top: 0.8em; }
+p.v-caption { margin-left: 6%; font-style: italic; }
+p.v-speech { margin-left: 6%; }
 nav ol { list-style: none; padding-left: 0; }
 nav li { margin: 0.35em 0; }
 nav ol ol { padding-left: 1.3em; font-size: 0.95em; }`;
@@ -132,7 +143,10 @@ export async function buildEpub(project, { cover = null, language = "", loadFigu
           current.sections.push({ id, text: block.text });
           html.push(`<h2 id="${id}">${inline(block.text)}</h2>`);
         } else if (block.type === "h2") html.push(`<h3>${inline(block.text)}</h3>`);
-        else if (block.type === "p") html.push(`<p>${inline(block.text)}</p>`);
+        else if (block.type === "p" && block.variant) {
+          const body = String(block.text || "").split(/\r?\n/).map(inline).join("<br/>");
+          html.push(`<p class="v-${block.variant}">${block.lead ? `<b>${esc(block.lead)}</b> ` : ""}${body}</p>`);
+        } else if (block.type === "p") html.push(`<p>${inline(block.text)}</p>`);
         else if (block.type === "ref") html.push(`<p class="ref">${block.number ? `${block.number}. ` : ""}${inline(block.text)}</p>`);
         else if (block.type === "glossary") html.push(`<p class="gloss"><b>${esc(block.term)}.</b> ${inline(block.text)}</p>`);
         else if (block.type === "box") {
@@ -147,7 +161,7 @@ export async function buildEpub(project, { cover = null, language = "", loadFigu
           } catch {
             bytes = null;
           }
-          const caption = `<figcaption><b>Figure ${block.number}.</b> ${inline(block.caption)}${block.credit ? ` <span class="credit">${esc(block.credit)}</span>` : ""}</figcaption>`;
+          const caption = block.bare ? "" : `<figcaption><b>Figure ${block.number}.</b> ${inline(block.caption)}${block.credit ? ` <span class="credit">${esc(block.credit)}</span>` : ""}</figcaption>`;
           if (bytes?.length) {
             figureCount += 1;
             const [ext, mime] = imageType(bytes);

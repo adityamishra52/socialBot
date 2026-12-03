@@ -12,29 +12,28 @@ import { toBibtex, toRis } from "../../shared/render.ts";
 import { fillPlaceholders, findPlaceholders, guessValues, mapStrings, textsOf, wrongAboutPlaceholders } from "../../shared/placeholders.ts";
 import { chartSvg, checkChart, sourceDataCsv, suggestCharts } from "../../shared/charts.ts";
 import { readRows } from "../../shared/sheets.ts";
+import {
+  BOOK_GROUPS, BOOK_TYPES, MAX_BOOK_WORDS, MAX_CHAPTERS, MAX_COMIC_PAGES, MIN_BOOK_WORDS, MIN_CHAPTERS, NARRATIONS, VOICES as VOICE_LIST,
+  bookForm, chapterLabel, chapterWords, comicPages, defaultVoice, partsOf, unitsPerChapter,
+} from "../../shared/bookTypes.ts";
 
 // Manuscript & Book Writer. Choose a manuscript or a book, give the topic, add proof material,
 // research published work between two dates (up to 100 titles to pick from), choose a writing
 // voice and the page layout, and the AI writes it step by step. Then edit on the left while the
 // laid-out pages update on the right, and download Word or print to PDF.
 
-const VOICES = [
-  ["ai", "AI-written", "Clear, polished and neutral. Adds a \"Use of generative AI\" statement."],
-  ["researcher", "Researcher", "Careful and methodical, claims hedged to the evidence."],
-  ["professor", "Professor", "Authoritative and explanatory, links ideas to first principles."],
-  ["expert", "Industry expert", "Practical insight and clear recommendations."],
-  ["student", "Student", "Simpler sentences, terms explained, modest tone."],
-  ["clinician", "Clinician / practitioner", "Focused on real-world decisions and outcomes."],
-  ["communicator", "Science communicator", "Plain words for general readers, never sensational."],
-];
+// Kinds of book, voices and narration are shared with the server (shared/bookTypes.ts).
+const VOICES = Object.entries(VOICE_LIST).map(([key, v]) => [key, v.label, v.note, Boolean(v.creative)]);
 const ARTICLE_TYPES = {
   original: "Original research article", review: "Review article", systematic_review: "Systematic review / meta-analysis", mini_review: "Mini review",
   case_report: "Case report", short_communication: "Short communication", commentary: "Commentary / perspective", editorial: "Editorial",
   letter: "Letter to the editor", software: "Software / methods paper", study_protocol: "Study protocol", thesis_chapter: "Thesis chapter",
 };
-const BOOK_TYPES = {
-  academic: "Academic monograph", textbook: "Textbook (objectives, summaries, questions)", reference: "Reference handbook",
-  guide: "Practical guide", research_summary: "Research compendium", popular: "Popular non-fiction",
+const FORM_NOTES = {
+  story: "Written from your idea and notes as a story: planned characters and chapter beats, then each chapter scene by scene. No research or citations.",
+  script: "Written in script format: scene headings, action, character names and dialogue. No research or citations.",
+  poetry: "A collection of original poems in parts, with line breaks kept. No research or citations.",
+  comic: "A comic script page by page and panel by panel, with one AI picture per page (the words are typeset, so they are always spelled right). No research or citations.",
 };
 const STEPS = ["Type", "Topic & details", "Proof material", "Research", "Your details", "Voice & layout"];
 const VOICE_STEP = STEPS.length - 1;
@@ -53,7 +52,8 @@ const blankOptions = (mode) => ({
   topic: "", brief: "", voice: "researcher", authors: "", style: mode === "book" ? "apa" : "vancouver", from: "", to: "", layout: defaultLayout(mode),
   affiliation: "", email: "", acknowledgements: "", facts: [],
   ...(mode === "book"
-    ? { book_name: "", subtitle: "", publisher: "", edition: "", isbn: "", year: String(new Date().getFullYear()), book_type: "academic", audience: "", chapters: 8, words_per_chapter: 2500,
+    ? { book_name: "", subtitle: "", publisher: "", edition: "", isbn: "", year: String(new Date().getFullYear()), book_type: "academic", audience: "", chapters: 8, total_words: 20000,
+      narration: "third_close", prologue: false, epilogue: false, cast: true, pages_per_chapter: 6,
       preface: true, introduction: false, conclusion: true, glossary: true, learning_objectives: false, key_points: true, chapter_summary: true, review_questions: false,
       case_studies: false, key_terms: true, references_placement: "book", dedication: "" }
     : { type: "original", length: "standard", journal_url: "", figures: "auto", figure_count: 2, funding: "", ethics: "", conflicts: "", data_availability: "", contributions: "" }),
@@ -354,7 +354,13 @@ function Area({ value, onChange, ...props }) {
   return <textarea ref={ref} value={value} onChange={(e) => { onChange(e.target.value); autosize(e.target); }} {...props} />;
 }
 
-function SectionsEditor({ sections, onChange }) {
+/**
+ * Sections (or scenes, poems, comic pages) with their text; blank lines separate paragraphs.
+ * `keepLines` keeps single line breaks inside a paragraph (verse, script dialogue).
+ */
+function SectionsEditor({ sections, onChange, keepLines = false, unit = "section" }) {
+  const toParagraphs = (text) => text.split(/\n\s*\n/).map((p) => (keepLines ? p.split("\n").map((l) => l.trim()).join("\n").trim() : p.replace(/\s*\n\s*/g, " ").trim())).filter(Boolean);
+  const blank = unit === "scene" ? "" : unit === "page" ? `Page ${sections.length + 1}` : `New ${unit}`;
   const update = (index, patch) => onChange(sections.map((s, i) => (i === index ? { ...s, ...patch } : s)));
   const move = (index, by) => {
     const next = [...sections];
@@ -367,7 +373,7 @@ function SectionsEditor({ sections, onChange }) {
       {sections.map((section, index) => (
         <div key={index} className={`wr-section level-${section.level || 1}`}>
           <div className="wr-section-head">
-            <input value={section.heading} onChange={(e) => update(index, { heading: e.target.value })} aria-label="Heading" placeholder="Heading" />
+            <input value={section.heading} onChange={(e) => update(index, { heading: e.target.value })} aria-label="Heading" placeholder={unit === "scene" ? `Scene ${index + 1} (no heading)` : "Heading"} />
             <select value={section.level || 1} onChange={(e) => update(index, { level: Number(e.target.value) })} aria-label="Heading level">
               <option value={1}>Heading</option><option value={2}>Subheading</option>
             </select>
@@ -375,12 +381,12 @@ function SectionsEditor({ sections, onChange }) {
             <button type="button" className="icon small" onClick={() => move(index, 1)} aria-label="Move down" disabled={index === sections.length - 1}>↓</button>
             <button type="button" className="icon small" aria-label="Delete section" onClick={() => window.confirm(`Delete "${section.heading || "this section"}"?`) && onChange(sections.filter((_, i) => i !== index))}><Icon name="trash" size={14} /></button>
           </div>
-          <Area value={section.paragraphs.join("\n\n")} rows={4} onChange={(text) => update(index, { paragraphs: text.split(/\n\s*\n/).map((p) => p.replace(/\s*\n\s*/g, " ").trim()).filter(Boolean) })}
-            aria-label={`Text of ${section.heading}`} />
-          <button type="button" className="link-button" onClick={() => onChange([...sections.slice(0, index + 1), { heading: "New section", level: section.level || 1, paragraphs: [] }, ...sections.slice(index + 1)])}>+ Add a section below</button>
+          <Area value={section.paragraphs.join("\n\n")} rows={4} onChange={(text) => update(index, { paragraphs: toParagraphs(text) })}
+            aria-label={`Text of ${section.heading || `${unit} ${index + 1}`}`} />
+          <button type="button" className="link-button" onClick={() => onChange([...sections.slice(0, index + 1), { heading: blank, level: section.level || 1, paragraphs: [] }, ...sections.slice(index + 1)])}>+ Add a {unit} below</button>
         </div>
       ))}
-      {!sections.length && <button type="button" onClick={() => onChange([{ heading: "New section", level: 1, paragraphs: [] }])}>Add a section</button>}
+      {!sections.length && <button type="button" onClick={() => onChange([{ heading: blank, level: 1, paragraphs: [] }])}>Add a {unit}</button>}
     </div>
   );
 }
@@ -444,16 +450,21 @@ function BookEditor({ project, draft, setDraft, options, setOptions, part, setPa
   const chapters = draft.chapters || [];
   const chapter = typeof part === "number" ? chapters[part] : null;
   const setChapter = (patch) => setDraft({ ...draft, chapters: chapters.map((c, i) => (i === part ? { ...c, ...patch } : c)) });
+  const form = bookForm(options.book_type);
+  const creative = form !== "nonfiction";
+  const label = chapterLabel(options.book_type);
+  const unit = { story: "scene", script: "scene", poetry: "poem", comic: "page", nonfiction: "section" }[form];
   return (
     <div className="wr-editor-body">
       <label htmlFor="wr-part">Edit</label>
       <select id="wr-part" value={String(part)} onChange={(e) => setPart(/^\d+$/.test(e.target.value) ? Number(e.target.value) : e.target.value)}>
         <option value="details">Book details (title page)</option>
-        <option value="preface">Preface</option>
-        <option value="introduction">Introduction</option>
-        {chapters.map((c, i) => <option key={i} value={i}>Chapter {i + 1}: {c.title}</option>)}
-        <option value="conclusion">Conclusion</option>
-        <option value="glossary">Glossary</option>
+        {creative && form !== "poetry" && <option value="characters">Characters page</option>}
+        {(!creative || form === "poetry") && <option value="preface">{form === "poetry" ? "A note from the poet" : "Preface"}</option>}
+        {creative ? (form === "story" && <option value="prologue">Prologue</option>) : <option value="introduction">Introduction</option>}
+        {chapters.map((c, i) => <option key={i} value={i}>{label} {i + 1}: {c.title}</option>)}
+        {creative ? (form === "story" && <option value="epilogue">Epilogue</option>) : <option value="conclusion">Conclusion</option>}
+        {!creative && <option value="glossary">Glossary</option>}
         <option value="blurb">Back-cover blurb</option>
       </select>
       {part === "details" && (
@@ -470,7 +481,14 @@ function BookEditor({ project, draft, setDraft, options, setOptions, part, setPa
           <label>Dedication</label><Area rows={2} value={options.dedication || ""} onChange={(dedication) => setOptions({ dedication })} />
         </>
       )}
-      {["preface", "introduction", "conclusion", "blurb"].includes(part) && (
+      {part === "characters" && (
+        <>
+          <label>Characters (one per line: Name — who they are, without spoilers). Leave empty for no characters page.</label>
+          <Area rows={10} value={(draft.characters || []).map((c) => `${c.name} — ${c.intro}`).join("\n")}
+            onChange={(text) => setDraft({ ...draft, characters: fromLines(text).map((l) => { const [name, ...rest] = l.split(/\s+[—–-]\s+/); return { name: name.trim(), intro: rest.join(" — ").trim() }; }) })} />
+        </>
+      )}
+      {["preface", "introduction", "conclusion", "blurb", "prologue", "epilogue"].includes(part) && (
         <>
           <label>{part === "blurb" ? "Back-cover blurb" : part.charAt(0).toUpperCase() + part.slice(1)} (blank lines separate paragraphs)</label>
           <Area rows={10} value={draft[part] || ""} onChange={(value) => setDraft({ ...draft, [part]: value })} />
@@ -483,7 +501,20 @@ function BookEditor({ project, draft, setDraft, options, setOptions, part, setPa
             onChange={(text) => setDraft({ ...draft, glossary: fromLines(text).map((l) => { const [term, ...rest] = l.split(/\s+[—–-]\s+/); return { term: term.trim(), definition: rest.join(" — ").trim() }; }) })} />
         </>
       )}
-      {chapter && (
+      {chapter && creative && (
+        <>
+          <label>{label} title</label><Area rows={1} value={chapter.title} onChange={(title) => setChapter({ title })} />
+          <h3 className="wr-h">{unit.charAt(0).toUpperCase() + unit.slice(1)}s</h3>
+          <p className="muted-text">{{
+            story: "Each box is a scene; a scene break (* * *) is placed between scenes. Blank lines separate paragraphs.",
+            script: "Each box is a scene with its heading. Dialogue: the NAME in capitals on its own line, an optional (note) line, then the line spoken. Transitions such as CUT TO: in capitals.",
+            poetry: "Each box is a poem with its title. Line breaks are kept; a blank line starts a new stanza.",
+            comic: "Each box is a page. Start panels with \"Panel 1:\", balloons with \"NAME:\", and use \"CAPTION:\" and \"SFX:\". Blank lines separate them.",
+          }[form]}</p>
+          <SectionsEditor sections={chapter.sections || []} onChange={(sections) => setChapter({ sections })} keepLines={form === "script" || form === "poetry"} unit={unit} />
+        </>
+      )}
+      {chapter && !creative && (
         <>
           <label>Chapter title</label><Area rows={1} value={chapter.title} onChange={(title) => setChapter({ title })} />
           {(project.options.learning_objectives || chapter.objectives?.length > 0) && (
@@ -810,6 +841,133 @@ function FillPanel({ project, draft, setDraft, options, setOptions, onProject, b
   );
 }
 
+// --- Sources (books) ---
+
+const refLine = (r) => {
+  const authors = (r.authors || []).slice(0, 2).map((a) => a.family).filter(Boolean).join(", ") + ((r.authors || []).length > 2 ? " et al." : "");
+  return `${authors || "No author"} (${r.year || "n.d."}). ${r.title}${r.journal || r.publisher ? `. ${r.journal || r.publisher}` : ""}`;
+};
+
+/** Chapter buttons ("Chapter 2", "Chapter 5") that open that chapter in the editor. */
+function ChapterLinks({ numbers, label, onOpen, none }) {
+  if (!numbers?.length) return <span className="muted-text">{none}</span>;
+  return (
+    <span className="wr-src-chapters">
+      {numbers.map((n) => <button key={n} type="button" className="chip" onClick={() => onOpen(n)}>{label} {n}</button>)}
+    </span>
+  );
+}
+
+/**
+ * Every source a book was written from, by category: the author's own (files, links, notes and
+ * books they added; more can be added here and are used by later AI revisions, best-matching
+ * first) and the published works found by research, each with the chapters it fits or is cited in.
+ */
+function SourcesPanel({ project, onProject, onOpenChapter }) {
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState(null);
+  const [link, setLink] = useState("");
+  const [noteLabel, setNoteLabel] = useState("");
+  const [note, setNote] = useState("");
+  const label = chapterLabel(project.options.book_type);
+  const own = project.sources || [];
+  const ownRefs = (project.references || []).filter((r) => r.own);
+  const research = (project.references || []).filter((r) => !r.own);
+  const use = project.reference_use || {};
+  const creative = bookForm(project.options.book_type) !== "nonfiction";
+
+  async function run(message, work) {
+    setError(null);
+    setBusy(message);
+    try {
+      await work();
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      setBusy("");
+    }
+  }
+  const add = async (source) => onProject(await api(`/api/manuscript/${project.id}/sources`, { method: "POST", json: source }));
+  const addFiles = (files) => run("Reading the file…", async () => {
+    for (const file of files) await add(await readProofFile(file));
+  });
+  const addLink = () => run("Reading the page…", async () => {
+    const source = await api("/api/sources/read", { method: "POST", json: { url: link.trim() } });
+    await add({ kind: source.kind, label: source.label, text: source.text, url: source.url });
+    setLink("");
+  });
+  const addNote = () => run("Adding your notes…", async () => {
+    await add({ kind: "notes", label: noteLabel.trim() || "My notes", text: note });
+    setNote("");
+    setNoteLabel("");
+  });
+  const remove = (s, i) => window.confirm(`Remove "${s.label}" from this ${project.mode}'s sources?`)
+    && run("Removing…", async () => onProject(await api(`/api/manuscript/${project.id}/sources/${i}`, { method: "DELETE" })));
+
+  return (
+    <div className="wr-panel wr-sources-panel">
+      <p className="lead">Everything this book was written from. Add more of your own material here: from now on "Revise with AI" and "Fill in details" use it, the sources that best match the {label.toLowerCase()} being changed first.</p>
+
+      <h3 className="wr-h">Your own sources ({own.length + ownRefs.length})</h3>
+      {!own.length && !ownRefs.length && <p className="muted-text">None yet. {creative ? "Add your notes, a draft or a character list" : "Add your data, drafts or papers"} below.</p>}
+      <ul className="wr-src-list">
+        {own.map((s, i) => (
+          <li key={`${s.label}-${i}`}>
+            <div className="wr-src-head">
+              <span className="badge muted">{s.kind}</span>
+              <strong>{s.url ? <a href={s.url} target="_blank" rel="noreferrer">{s.label}</a> : s.label}</strong>
+              {s.later && <span className="badge">added after writing</span>}
+              <span className="muted-text">{s.chars.toLocaleString()} characters</span>
+              <button type="button" className="icon small" aria-label={`Remove ${s.label}`} onClick={() => remove(s, i)} disabled={Boolean(busy)}><Icon name="trash" size={14} /></button>
+            </div>
+            {s.preview && <p className="muted-text wr-src-preview">{s.preview}{s.chars > s.preview.length ? "…" : ""}</p>}
+            <div><small>Matches:</small> <ChapterLinks numbers={(s.chapters || []).map((c) => c.chapter)} label={label} onOpen={onOpenChapter} none="no chapter shares its key words yet" /></div>
+          </li>
+        ))}
+        {ownRefs.map((r) => (
+          <li key={r.id}>
+            <div className="wr-src-head"><span className="badge muted">{r.kind === "book" ? "book" : "reference"}</span> <span>{refLine(r)}</span></div>
+            <div><small>Cited in:</small> <ChapterLinks numbers={use[r.id]} label={label} onOpen={onOpenChapter} none="not cited yet" /></div>
+          </li>
+        ))}
+      </ul>
+
+      <h3 className="wr-h">Add your own source</h3>
+      <label className="wr-drop">
+        <Icon name="upload" size={22} />
+        <span><strong>Upload a file</strong><br /><small>PDF, Word (.docx), ZIP, Excel/CSV, text or Markdown. Read in your browser.</small></span>
+        <input type="file" multiple hidden accept=".pdf,.docx,.zip,.xlsx,.csv,.tsv,.txt,.md,.tex,.bib,.json,.html"
+          onChange={(e) => { addFiles([...e.target.files]); e.target.value = ""; }} disabled={Boolean(busy)} />
+      </label>
+      <label htmlFor="wr-src-link">A web page or public GitHub repository</label>
+      <div className="wr-inline">
+        <input id="wr-src-link" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://…" />
+        <button type="button" onClick={addLink} disabled={!/^https?:\/\/\S+\.\S+/.test(link.trim()) || Boolean(busy)}>Add</button>
+      </div>
+      <label htmlFor="wr-src-note">Or paste your own notes</label>
+      <input value={noteLabel} onChange={(e) => setNoteLabel(e.target.value)} placeholder="Name, e.g. Character notes" aria-label="Name of the notes" />
+      <Area id="wr-src-note" rows={4} value={note} onChange={setNote} placeholder={creative ? "e.g. Mira is 19, left-handed, afraid of deep water; the dragon's name is Ash" : "e.g. Our 2024 survey: 412 respondents, 61% women…"} />
+      <div className="actions"><button type="button" onClick={addNote} disabled={note.trim().length < 20 || Boolean(busy)}>Add notes</button></div>
+      {busy && <p className="muted-text"><span className="job-orb small" aria-hidden="true" /> {busy}</p>}
+      <ErrorNote error={error} />
+
+      {research.length > 0 && (
+        <>
+          <h3 className="wr-h">Research: published works ({research.length})</h3>
+          <ul className="wr-src-list">
+            {research.map((r) => (
+              <li key={r.id}>
+                <div className="wr-src-head"><span>{r.doi ? <a href={`https://doi.org/${r.doi}`} target="_blank" rel="noreferrer">{refLine(r)}</a> : refLine(r)}</span></div>
+                <div><small>Cited in:</small> <ChapterLinks numbers={use[r.id]} label={label} onOpen={onOpenChapter} none="not cited" /></div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
 // --- Workspace ---
 
 function Workspace({ initial, onClose, me }) {
@@ -828,6 +986,7 @@ function Workspace({ initial, onClose, me }) {
   const pagesRef = useRef(null);
   const dirty = useRef(false);
   const isBook = project.mode === "book";
+  const creative = isBook && bookForm(options.book_type) !== "nonfiction";
 
   const setDraft = (next) => {
     dirty.current = true;
@@ -922,9 +1081,11 @@ function Workspace({ initial, onClose, me }) {
         <strong className="wr-doc-name">{draft.title || "Untitled"}</strong>
         <span className="muted-text">{words.toLocaleString()} words · {pageCount} pages · {saving || "Saved"}</span>
         <span className="spacer" />
-        <label className="wr-inline-label">Citation style
-          <select value={options.style} onChange={(e) => setOptions({ style: e.target.value })}>{Object.entries(STYLES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-        </label>
+        {!creative && (
+          <label className="wr-inline-label">Citation style
+            <select value={options.style} onChange={(e) => setOptions({ style: e.target.value })}>{Object.entries(STYLES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+          </label>
+        )}
         <button type="button" onClick={downloadWord} disabled={busy === "docx"}><Icon name="download" /> {busy === "docx" ? "Making…" : "Word"}</button>
         <button type="button" onClick={print}><Icon name="doc" /> Print / PDF</button>
       </div>
@@ -933,7 +1094,8 @@ function Workspace({ initial, onClose, me }) {
       <div className="wr-split">
         <div className="wr-left card">
           <div className="segmented wr-tools">
-            {[["edit", "Edit"], ["layout", isBook ? "Book layout" : "Page layout"], ["ai", "Revise with AI"], ["figures", "Figures"], ["review", "Quality review"], ["refs", "References"], ...(isBook ? [["ebook", "Publish (Kindle, Play, D2D)"]] : []), ["share", "Share on social"]].map(([key, label]) => (
+            {[["edit", "Edit"], ["layout", isBook ? "Book layout" : "Page layout"], ["ai", "Revise with AI"], ...(isBook ? [["sources", "Sources"]] : []), ["figures", "Figures"], ["review", "Quality review"],
+              ...(creative ? [] : [["refs", "References"]]), ...(isBook ? [["ebook", "Publish (Kindle, Play, D2D)"]] : []), ["share", "Share on social"]].map(([key, label]) => (
               <button key={key} type="button" className={tool === key ? "on" : ""} onClick={() => setTool(key)}>{label}</button>
             ))}
           </div>
@@ -947,16 +1109,18 @@ function Workspace({ initial, onClose, me }) {
               <h3 className="wr-h">Revise with AI</h3>
               {isBook && (
                 <>
-                  <label>Chapter to revise</label>
+                  <label>{chapterLabel(options.book_type)} to revise</label>
                   <select value={typeof part === "number" ? part : 0} onChange={(e) => setPart(Number(e.target.value))}>
-                    {(draft.chapters || []).map((c, i) => <option key={i} value={i}>Chapter {i + 1}: {c.title}</option>)}
+                    {(draft.chapters || []).map((c, i) => <option key={i} value={i}>{chapterLabel(options.book_type)} {i + 1}: {c.title}</option>)}
                   </select>
                 </>
               )}
               <label htmlFor="wr-instruction">What should change?</label>
-              <Area id="wr-instruction" rows={3} value={instruction} onChange={setInstruction} placeholder="e.g. Expand the discussion of limitations and compare with the 2021 trials" />
+              <Area id="wr-instruction" rows={3} value={instruction} onChange={setInstruction} placeholder={creative ? "e.g. Make the ending of this chapter more suspenseful and add a scene between Mira and her brother" : "e.g. Expand the discussion of limitations and compare with the 2021 trials"} />
               <div className="chips">
-                {["Make it more concise", "Strengthen the argument with more citations", "Simplify the language for students", "Add a section on limitations", "Improve transitions between paragraphs"].map((chip) => (
+                {(creative
+                  ? ["Expand every scene with more detail", "Make the dialogue sharper", "Add more suspense", "Make it funnier", "Show more of the characters' feelings", "Simplify the language for younger readers"]
+                  : ["Make it more concise", "Strengthen the argument with more citations", "Simplify the language for students", "Add a section on limitations", "Improve transitions between paragraphs"]).map((chip) => (
                   <button key={chip} type="button" className="chip" onClick={() => setInstruction(chip)}>{chip}</button>
                 ))}
               </div>
@@ -970,6 +1134,7 @@ function Workspace({ initial, onClose, me }) {
           {tool === "figures" && <FiguresPanel project={{ ...project, draft }} onProject={adopt} chapter={typeof part === "number" ? part : 0} />}
           {tool === "review" && <ReviewPanel project={project} onProject={(data) => setProject(data)} onRevise={(text) => { setTool("ai"); reviseWith(text); }} busy={Boolean(busy)} />}
           {tool === "refs" && <ReferencesPanel project={project} />}
+          {tool === "sources" && <SourcesPanel project={project} onProject={adopt} onOpenChapter={(n) => { setPart(n - 1); setTool("edit"); }} />}
           {tool === "ebook" && <EbookPanel project={project} draft={draft} options={options} />}
           {tool === "share" && <SharePanel project={project} draft={draft} options={options} me={me} />}
           <CostCard runs={project.usage} title="AI cost for this project" />
@@ -1060,6 +1225,43 @@ function DetailsStep({ mode, options, set, update, sources, asking, setAsking, c
         <button type="button" onClick={ask} disabled={asking.busy || !canAsk}><Icon name="sparkles" /> {facts.length ? "Ask again" : "Ask what's missing"}</button>
       </div>
     </div>
+  );
+}
+
+// --- Book length ---
+
+/** "About 50,000 words: 10 chapters of about 5,000 words, each written in 3 parts." */
+function bookSize(options) {
+  const form = bookForm(options.book_type);
+  const label = chapterLabel(options.book_type).toLowerCase();
+  const chapters = Math.min(MAX_CHAPTERS, Math.max(MIN_CHAPTERS, Number(options.chapters) || 8));
+  if (form === "comic") {
+    const pages = comicPages(options);
+    return `${chapters * pages} pages: ${chapters} ${label}s of ${pages} pages, one picture per page.`;
+  }
+  const each = chapterWords(options);
+  const parts = partsOf(unitsPerChapter(options), each, form).length;
+  return `About ${(each * chapters).toLocaleString()} words: ${chapters} ${label}s of about ${each.toLocaleString()} words${parts > 1 ? `, each written in ${parts} parts` : ""}.`;
+}
+
+function BookLength({ options, set, form, me }) {
+  const label = chapterLabel(options.book_type);
+  const chapters = Math.min(MAX_CHAPTERS, Math.max(MIN_CHAPTERS, Number(options.chapters) || 8));
+  const calls = form === "comic" ? 0 : chapters * partsOf(unitsPerChapter(options), chapterWords(options), form).length;
+  return (
+    <>
+      <div className="wr-grid4">
+        <NumberField label={`${label}s`} value={options.chapters} min={MIN_CHAPTERS} max={MAX_CHAPTERS} onChange={(v) => set({ chapters: v })} />
+        {form === "comic"
+          ? <NumberField label="Pages per chapter" value={options.pages_per_chapter} min={2} max={20} onChange={(v) => set({ pages_per_chapter: v })} />
+          : <NumberField label="Book length" value={options.total_words} min={MIN_BOOK_WORDS} max={MAX_BOOK_WORDS} step={1000} suffix="words" onChange={(v) => set({ total_words: v })} />}
+      </div>
+      <p className="muted-text">
+        {bookSize(options)}
+        {form === "comic" && ` At most ${MAX_COMIC_PAGES} pages in all.${me?.services?.ai_images === false ? " AI pictures are switched off on this server, so you'll get the script only." : ""}`}
+        {calls > 12 && ` Long books take a while (about ${Math.max(1, Math.round((calls * 25) / 60))} minutes): keep this page open while it writes.`}
+      </p>
+    </>
   );
 }
 
@@ -1167,6 +1369,8 @@ export default function Writer({ me, active }) {
     loadProjects();
   }
 
+  const form = mode === "book" ? bookForm(options.book_type) : "nonfiction";
+  const creative = form !== "nonfiction";
   const canNext = step === 1 ? Boolean(options.topic.trim()) : true;
   const selectedCount = research.selected?.length || 0;
   const noGemini = !me.services.gemini;
@@ -1252,11 +1456,26 @@ export default function Writer({ me, active }) {
                 <button type="button" className={mode === "manuscript" ? "on" : ""} onClick={() => start("manuscript")}>Manuscript</button>
                 <button type="button" className={mode === "book" ? "on" : ""} onClick={() => start("book")}>Book</button>
               </div>
-              <label htmlFor="wr-topic">{mode === "book" ? "What is the book about?" : "What is the manuscript about?"}</label>
+              {mode === "book" && (
+                <label>Kind of book
+                  <select value={options.book_type} onChange={(e) => set({ book_type: e.target.value, voice: defaultVoice(e.target.value) })}>
+                    {BOOK_GROUPS.map((group) => (
+                      <optgroup key={group} label={group}>
+                        {Object.entries(BOOK_TYPES).filter(([, t]) => t.group === group).map(([k, t]) => <option key={k} value={k}>{t.label}</option>)}
+                      </optgroup>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {creative && <p className="muted-text">{FORM_NOTES[form]}</p>}
+              <label htmlFor="wr-topic">{mode !== "book" ? "What is the manuscript about?" : creative ? (form === "poetry" ? "What are the poems about?" : "What is the story about?") : "What is the book about?"}</label>
               <textarea id="wr-topic" rows={3} value={options.topic} onChange={(e) => set({ topic: e.target.value })}
-                placeholder={mode === "book" ? "e.g. Antimicrobial resistance in South Asia: causes, surveillance and stewardship" : "e.g. Effect of vitamin D supplementation on glycaemic control in type 2 diabetes"} />
+                placeholder={mode !== "book" ? "e.g. Effect of vitamin D supplementation on glycaemic control in type 2 diabetes"
+                  : creative ? (form === "poetry" ? "e.g. Monsoon, memory and leaving home" : "e.g. A young dragon rider in a desert kingdom discovers the last dragon egg is hidden inside the royal palace")
+                    : "e.g. Antimicrobial resistance in South Asia: causes, surveillance and stewardship"} />
               <label htmlFor="wr-brief">Anything else the AI should know? (optional)</label>
-              <textarea id="wr-brief" rows={3} value={options.brief} onChange={(e) => set({ brief: e.target.value })} placeholder="Your angle, key findings, the argument, what to include or avoid" />
+              <textarea id="wr-brief" rows={3} value={options.brief} onChange={(e) => set({ brief: e.target.value })}
+                placeholder={creative ? "Characters, setting, the ending you want, the tone, what to include or avoid" : "Your angle, key findings, the argument, what to include or avoid"} />
               {mode === "manuscript" ? (
                 <div className="two-col">
                   <label>Article type<select value={options.type} onChange={(e) => set({ type: e.target.value })}>{Object.entries(ARTICLE_TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
@@ -1270,15 +1489,22 @@ export default function Writer({ me, active }) {
                   <div className="two-col">
                     <label>Book name<input value={options.book_name} onChange={(e) => set({ book_name: e.target.value })} placeholder="Leave blank to let the AI suggest one" /></label>
                     <label>Subtitle<input value={options.subtitle} onChange={(e) => set({ subtitle: e.target.value })} /></label>
-                    <label>Kind of book<select value={options.book_type} onChange={(e) => set({ book_type: e.target.value })}>{Object.entries(BOOK_TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-                    <label>Readers<input value={options.audience} onChange={(e) => set({ audience: e.target.value })} placeholder="e.g. postgraduate students and clinicians" /></label>
+                    <label>Readers<input value={options.audience} onChange={(e) => set({ audience: e.target.value })} placeholder={creative ? "e.g. adults who love epic fantasy" : "e.g. postgraduate students and clinicians"} /></label>
+                    {form === "story" ? (
+                      <label>Narration<select value={options.narration} onChange={(e) => set({ narration: e.target.value })}>{Object.entries(NARRATIONS).map(([k, n]) => <option key={k} value={k}>{n.label}</option>)}</select></label>
+                    ) : <span />}
                     <label>Publisher<input value={options.publisher} onChange={(e) => set({ publisher: e.target.value })} /></label>
                     <label>ISBN (optional)<input value={options.isbn} onChange={(e) => set({ isbn: e.target.value })} /></label>
                   </div>
-                  <div className="wr-grid4">
-                    <NumberField label="Chapters" value={options.chapters} min={3} max={20} onChange={(v) => set({ chapters: v })} />
-                    <NumberField label="Words per chapter" value={options.words_per_chapter} min={800} max={5000} step={100} onChange={(v) => set({ words_per_chapter: v })} />
-                  </div>
+                  <BookLength options={options} set={set} form={form} me={me} />
+                  {creative ? (
+                    <div className="wr-toggles">
+                      {form === "story" && <Toggle label="Prologue" checked={options.prologue} onChange={(v) => set({ prologue: v })} />}
+                      {form === "story" && <Toggle label="Epilogue" checked={options.epilogue} onChange={(v) => set({ epilogue: v })} />}
+                      {form !== "poetry" && <Toggle label={form === "script" ? "Cast of characters page" : "Characters page"} checked={options.cast} onChange={(v) => set({ cast: v })} note="names and a spoiler-free line each" />}
+                      {form === "poetry" && <Toggle label="A note from the poet" checked={options.preface} onChange={(v) => set({ preface: v })} />}
+                    </div>
+                  ) : (
                   <div className="wr-toggles">
                     <Toggle label="Preface" checked={options.preface} onChange={(v) => set({ preface: v })} />
                     <Toggle label="Introduction" checked={options.introduction} onChange={(v) => set({ introduction: v })} />
@@ -1291,12 +1517,15 @@ export default function Writer({ me, active }) {
                     <Toggle label="Case studies" checked={options.case_studies} onChange={(v) => set({ case_studies: v })} />
                     <Toggle label="References after each chapter" checked={options.references_placement === "chapter"} onChange={(v) => set({ references_placement: v ? "chapter" : "book" })} />
                   </div>
+                  )}
                 </>
               )}
             </div>
           )}
           {step === 2 && <ProofMaterial sources={sources} setSources={setSources} extraRefs={extraRefs} setExtraRefs={setExtraRefs} />}
-          {step === 3 && <Research mode={mode} topic={options.topic} from={options.from} to={options.to} onRange={set} state={research} setState={setResearch} />}
+          {step === 3 && (creative
+            ? <p className="note">No research is needed for this kind of book: it is written from your idea, your brief and your notes. Choose <strong>Next</strong>.</p>
+            : <Research mode={mode} topic={options.topic} from={options.from} to={options.to} onRange={set} state={research} setState={setResearch} />)}
           {step === 4 && (
             <DetailsStep mode={mode} options={options} set={set} update={setOptions} sources={sources} asking={asking} setAsking={setAsking} canAsk={!noGemini && Boolean(options.topic.trim())} />
           )}
@@ -1304,14 +1533,15 @@ export default function Writer({ me, active }) {
             <div>
               <label>Writing voice</label>
               <div className="wr-voices">
-                {VOICES.map(([key, label, note]) => (
+                {/* Creative voices (novelist, script writer...) first for creative books; manuscripts don't get them. */}
+                {(creative ? [...VOICES.filter((v) => v[3]), ...VOICES.filter((v) => !v[3])] : VOICES.filter((v) => mode === "book" || !v[3])).map(([key, label, note]) => (
                   <button key={key} type="button" className={`wr-voice${options.voice === key ? " on" : ""}`} onClick={() => set({ voice: key })}>
                     <strong>{label}</strong><small>{note}</small>
                   </button>
                 ))}
               </div>
               <div className="two-col">
-                <label>Citation style<select value={options.style} onChange={(e) => set({ style: e.target.value })}>{Object.entries(STYLES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+                {!creative && <label>Citation style<select value={options.style} onChange={(e) => set({ style: e.target.value })}>{Object.entries(STYLES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>}
                 {mode === "manuscript" && (
                   <label>Figures<select value={options.figures} onChange={(e) => set({ figures: e.target.value })}>
                     <option value="auto">Charts, diagrams and free photos</option><option value="charts">Only charts and diagrams</option><option value="free">Only openly licensed photos</option><option value="none">No figures</option>
@@ -1321,9 +1551,9 @@ export default function Writer({ me, active }) {
               <h3 className="wr-h">{mode === "book" ? "Book layout" : "Page layout"}</h3>
               <LayoutPanel mode={mode} layout={options.layout} onChange={(layout) => set({ layout })} />
               <div className="note">
-                <strong>Ready to write.</strong> {selectedCount} researched title{selectedCount === 1 ? "" : "s"} selected, {sources.length} file{sources.length === 1 ? "" : "s"} or link{sources.length === 1 ? "" : "s"} of proof material.
-                {mode === "book" ? ` About ${(options.chapters * options.words_per_chapter).toLocaleString()} words in ${options.chapters} chapters.` : ""}
-                {selectedCount === 0 && sources.length === 0 && " Add research or proof material first, so the text has real evidence."}
+                <strong>Ready to write.</strong> {creative ? "" : `${selectedCount} researched title${selectedCount === 1 ? "" : "s"} selected, `}{sources.length} file{sources.length === 1 ? "" : "s"} or link{sources.length === 1 ? "" : "s"} of {creative ? "notes" : "proof material"}.
+                {mode === "book" ? ` ${bookSize(options)}` : ""}
+                {!creative && selectedCount === 0 && sources.length === 0 && " Add research or proof material first, so the text has real evidence."}
                 {(options.facts || []).length > 0 && ` ${(options.facts || []).filter((f) => f.answer.trim()).length} of ${options.facts.length} questions about your details answered; unanswered ones are left out of the text, never written as placeholders.`}
                 {!options.authors.trim() && " No author name given, so the text won't name one (add it in Your details)."}
               </div>
@@ -1332,8 +1562,8 @@ export default function Writer({ me, active }) {
 
           <div className="actions wr-nav">
             <button type="button" onClick={() => (step <= 1 ? setView("start") : setStep(step - 1))}>Back</button>
-            {step < VOICE_STEP && <button type="button" className="primary" disabled={!canNext} onClick={() => setStep(step + 1)}>{step === 3 && !research.results ? "Skip research" : "Next"}</button>}
-            {step === VOICE_STEP && <button type="button" className="accent" disabled={noGemini || (!selectedCount && !sources.length && !options.brief.trim())} onClick={write}><Icon name="sparkles" /> Write the {mode}</button>}
+            {step < VOICE_STEP && <button type="button" className="primary" disabled={!canNext} onClick={() => setStep(step + 1)}>{step === 3 && !creative && !research.results ? "Skip research" : "Next"}</button>}
+            {step === VOICE_STEP && <button type="button" className="accent" disabled={noGemini || (!creative && !selectedCount && !sources.length && !options.brief.trim())} onClick={write}><Icon name="sparkles" /> Write the {mode}</button>}
           </div>
           <CostCard runs={[research.usage, asking.usage].filter(Boolean)} title="AI cost so far" />
         </div>

@@ -95,6 +95,21 @@ describe("EPUB export", () => {
     expect(built.warnings[0]).toContain("Figure 1");
   });
 
+  it("lays out a comic page: its picture without a caption, then the panels", async () => {
+    const comic = {
+      ...project, references: [], options: { ...project.options, book_type: "comic" },
+      figures: [{ chapter: 0, after: "Page 1", caption: "", comic: true, image: "x.png" }],
+      draft: { title: "Ash", chapters: [{ number: 1, title: "The Egg", sections: [{ heading: "Page 1", level: 1, paragraphs: ["Panel 1: Mira on a dune.", "MIRA: Look & see!", "SFX: WHOOSH"] }] }] },
+    };
+    const built = await buildEpub(comic, { loadFigure: async () => PNG });
+    const files = unzipSync(built.data);
+    const chapter = Object.entries(files).map(([name, data]) => [name, strFromU8(data)]).find(([, text]) => text.includes("Page 1"))![1];
+    expect(wellFormed(chapter)).toBe("ok");
+    expect(chapter).not.toContain("figcaption");
+    expect(chapter.indexOf("<img")).toBeLessThan(chapter.indexOf("Panel 1:"));
+    expect(chapter).toContain('<p class="v-speech"><b>MIRA:</b> Look &amp; see!</p>');
+  });
+
   it("guesses the language from the script", () => {
     expect(guessLanguage("The AI boom")).toBe("en");
     expect(guessLanguage("छठ पूजा की शुभकामनाएँ and a little English")).toBe("hi");

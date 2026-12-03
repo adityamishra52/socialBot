@@ -1,5 +1,6 @@
 import { buildBlocks, furniture, pageSize, runs } from "./layout.js";
 import { svgToPng } from "./images.js";
+import { VARIANT_STYLE } from "../../shared/bookFormat.ts";
 
 // The Word file is built in the browser with the "docx" library, from the same blocks as the preview.
 
@@ -27,6 +28,22 @@ export async function exportDocx(project) {
     indent: options.indent ? { firstLine: 400 } : undefined, heading: options.heading, keepNext: options.keepNext,
   });
 
+  // Scene breaks, screenplay lines, verse and comic scripts (shared/bookFormat.ts).
+  const textWidth = (width - layout.margin_inside - layout.margin_outside - (layout.gutter || 0)) * TWIP;
+  function variantParagraph(block) {
+    const v = VARIANT_STYLE[block.variant] || {};
+    const alignment = v.align === "center" ? AlignmentType.CENTER : v.align === "right" ? AlignmentType.RIGHT : AlignmentType.LEFT;
+    const lead = block.lead ? [new TextRun({ text: `${block.lead} `, bold: true, size, font })] : [];
+    const body = v.lines
+      ? String(block.text).split(/\r?\n/).flatMap((l, i) => [...(i ? [new TextRun({ text: "", break: 1 })] : []), ...textRuns(l, { italics: v.italic })])
+      : textRuns(block.text, { italics: v.italic });
+    return new Paragraph({
+      children: [...lead, ...body], alignment, keepNext: v.keepNext,
+      spacing: { line, before: Math.round((v.before || 0) * 240), after: v.keepNext ? 0 : 80 },
+      indent: v.left || v.right ? { left: Math.round((v.left || 0) * textWidth), right: Math.round((v.right || 0) * textWidth) } : undefined,
+    });
+  }
+
   async function figure(block) {
     try {
       let data;
@@ -43,8 +60,8 @@ export async function exportDocx(project) {
       const maxWidth = (width - layout.margin_inside - layout.margin_outside) * 3.78;
       const scale = Math.min(1, maxWidth / w);
       return [new Paragraph({ alignment: AlignmentType.CENTER, children: [new ImageRun({ data, type: block.svg || data[1] === 0x50 ? "png" : "jpg", transformation: { width: Math.round(w * scale), height: Math.round(h * scale) } })] }),
-        new Paragraph({ children: [new TextRun({ text: `Figure ${block.number}. `, bold: true, size: size - 2, font }), ...textRuns(block.caption || "", { size: size - 2 }),
-          ...(block.credit ? [new TextRun({ text: ` ${block.credit}`, size: size - 4, font, italics: true })] : [])], spacing: { after: 240 } })];
+        ...(block.bare ? [new Paragraph({ children: [], spacing: { after: 160 } })] : [new Paragraph({ children: [new TextRun({ text: `Figure ${block.number}. `, bold: true, size: size - 2, font }), ...textRuns(block.caption || "", { size: size - 2 }),
+          ...(block.credit ? [new TextRun({ text: ` ${block.credit}`, size: size - 4, font, italics: true })] : [])], spacing: { after: 240 } })])];
     } catch {
       return [para(`[Figure ${block.number}: ${block.caption}]`)];
     }
@@ -75,7 +92,15 @@ export async function exportDocx(project) {
       case "meta": out.push(para(block.text)); break;
       case "h1": out.push(para(block.text, { bold: true, heading: HeadingLevel.HEADING_1, size: size + 4, before: 240, keepNext: true, alignment: AlignmentType.LEFT })); firstParagraph = true; break;
       case "h2": out.push(para(block.text, { bold: true, heading: HeadingLevel.HEADING_2, size: size + 2, before: 200, keepNext: true, alignment: AlignmentType.LEFT })); firstParagraph = true; break;
-      case "p": out.push(para(block.text, { indent })); firstParagraph = false; break;
+      case "p":
+        if (block.variant) {
+          out.push(variantParagraph(block));
+          firstParagraph = block.variant === "break";
+        } else {
+          out.push(para(block.text, { indent }));
+          firstParagraph = false;
+        }
+        break;
       case "ref": out.push(new Paragraph({ children: [...(block.number ? [new TextRun({ text: `${block.number}. `, size, font })] : []), ...textRuns(block.text)], spacing: { line: 240, after: 120 }, indent: { left: 360, hanging: 360 } })); break;
       case "glossary": out.push(new Paragraph({ children: [new TextRun({ text: `${block.term}. `, bold: true, size, font }), ...textRuns(block.text)], spacing: { line, after: 120 } })); break;
       case "chapter-title":

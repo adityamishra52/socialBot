@@ -89,6 +89,28 @@ describe("book PDF", () => {
     expect(text).not.toContain("?");
   });
 
+  it("sets a screenplay's cues and dialogue indented, and keeps a poem's lines", async () => {
+    const script = {
+      ...project, references: [],
+      options: { ...project.options, book_type: "screenplay", layout: { ...project.options.layout, toc: false, title_page: false, copyright_page: false } },
+      draft: { title: "Night Train", chapters: [
+        { number: 1, title: "Departure", sections: [{ heading: "INT. TRAIN - NIGHT", level: 1, paragraphs: ["Rain streaks the window.", "MIRA\n(quietly)\nWe're moving.", "CUT TO:"] }] },
+      ] },
+    };
+    const pages = (await textOf((await buildPdf(script, { fonts })).data)).flat();
+    const x = (text: string) => pages.find((p) => p.text.includes(text))!.x;
+    expect(x("MIRA")).toBeGreaterThan(x("We're moving.") + 20);
+    expect(x("We're moving.")).toBeGreaterThan(x("Rain streaks") + 20);
+    expect(x("CUT TO:")).toBeGreaterThan(x("We're moving."));
+
+    const poems = { ...script, options: { ...script.options, book_type: "poetry" },
+      draft: { title: "Rain", chapters: [{ number: 1, title: "Monsoon", sections: [{ heading: "First Rain", level: 1, paragraphs: ["the clouds arrive\nlike letters from home"] }] }] } };
+    const lines = (await textOf((await buildPdf(poems, { fonts })).data)).flat();
+    const a = lines.find((p) => p.text.includes("the clouds arrive"))!;
+    const b = lines.find((p) => p.text.includes("like letters from home"))!;
+    expect(a.y).toBeGreaterThan(b.y); // two lines, not one run-on line
+  });
+
   it("knows which scripts need the browser's PDF", () => {
     expect(needsBrowserPdf("The AI boom")).toBe(false);
     expect(needsBrowserPdf("छठ पूजा")).toBe(true);

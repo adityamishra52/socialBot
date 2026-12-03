@@ -1,5 +1,7 @@
 import { renderBook, renderManuscript, STYLES } from "../../shared/render.ts";
 import { ANY_PLACEHOLDER, looksLikePlaceholder } from "../../shared/placeholders.ts";
+import { chapterLabel } from "../../shared/bookTypes.ts";
+import { formatParagraph, formOfProject } from "../../shared/bookFormat.ts";
 
 // One list of blocks describes the whole document. The live preview, Print / PDF and the Word
 // file are all made from it, so what you see on the right is what you download.
@@ -137,19 +139,34 @@ export function buildBlocks(project) {
     front({ type: "chapter-title", label: "", text: "Preface", toc: true, breakBefore: true });
     for (const p of r.preface.split(/\n\s*\n/)) front({ type: "p", text: p });
   }
+  const form = formOfProject(project);
+  const creative = form !== "nonfiction";
+  if (r.characters?.length) {
+    front({ type: "chapter-title", label: "", text: form === "script" ? "Cast of characters" : "Characters", toc: true, breakBefore: true });
+    for (const c of r.characters) front({ type: "glossary", term: c.name, text: c.intro || "" });
+  }
   let first = true;
   const chapterTitle = (block) => {
     out.push({ ...block, breakBefore: true, odd: layout.chapter_start === "odd-page", restart: first });
     first = false;
   };
+  if (r.prologue) {
+    chapterTitle({ type: "chapter-title", label: "", text: "Prologue", toc: true });
+    r.prologue.split(/\n\s*\n/).forEach((p, i) => out.push({ type: "p", text: p, chapter: "Prologue", drop: layout.drop_caps && i === 0 }));
+  }
   if (r.introduction) {
     chapterTitle({ type: "chapter-title", label: "", text: "Introduction", toc: true });
     for (const p of r.introduction.split(/\n\s*\n/)) out.push({ type: "p", text: p, chapter: "Introduction" });
   }
   const figures = project.figures || [];
+  const word = chapterLabel(o.book_type);
   r.chapters.forEach((chapter, index) => {
-    const name = `Chapter ${chapter.number || index + 1}`;
+    const name = `${word} ${chapter.number || index + 1}`;
     chapterTitle({ type: "chapter-title", label: name, text: chapter.title, toc: true });
+    if (creative) {
+      creativeChapter(out, chapter, index, figures, form, layout);
+      return;
+    }
     if (chapter.objectives?.length) out.push({ type: "box", title: "Learning objectives", items: chapter.objectives, chapter: chapter.title });
     (chapter.sections || []).forEach((section, sIndex) => {
       out.push({ type: section.level === 2 ? "h2" : "h1", text: section.heading, chapter: chapter.title });
@@ -172,6 +189,10 @@ export function buildBlocks(project) {
       chapter.references.forEach((ref, i) => out.push({ type: "ref", text: ref.text, number: ["vancouver", "ama", "ieee"].includes(r.style) ? i + 1 : null, chapter: chapter.title }));
     }
   });
+  if (r.epilogue) {
+    chapterTitle({ type: "chapter-title", label: "", text: "Epilogue", toc: true });
+    r.epilogue.split(/\n\s*\n/).forEach((p, i) => out.push({ type: "p", text: p, chapter: "Epilogue", drop: layout.drop_caps && i === 0 }));
+  }
   if (r.conclusion) {
     chapterTitle({ type: "chapter-title", label: "", text: "Conclusion", toc: true });
     for (const p of r.conclusion.split(/\n\s*\n/)) out.push({ type: "p", text: p, chapter: "Conclusion" });
@@ -185,4 +206,28 @@ export function buildBlocks(project) {
     r.references.forEach((ref, i) => out.push({ type: "ref", text: ref.text, number: ["vancouver", "ama", "ieee"].includes(r.style) ? i + 1 : null, chapter: "References" }));
   }
   return { blocks: out, rendered: r };
+}
+
+/**
+ * A chapter of a novel, script, poetry collection or comic: scenes with breaks between them, scene
+ * headings, poems or comic pages (each page's picture first), paragraphs laid out by their shape.
+ */
+function creativeChapter(out, chapter, index, figures, form, layout) {
+  let firstText = true;
+  (chapter.sections || []).forEach((section, sIndex) => {
+    const heading = String(section.heading || "").trim();
+    if (form === "story" && sIndex > 0 && !heading) out.push({ type: "p", variant: "break", text: "* * *", chapter: chapter.title });
+    if (heading) out.push({ type: form === "poetry" ? "h1" : "h2", text: heading, chapter: chapter.title });
+    const pictures = figures.map((f, fIndex) => [f, fIndex]).filter(([f]) => f.chapter === index && (f.after === section.heading || (!f.after && sIndex === chapter.sections.length - 1)));
+    const figure = ([f, fIndex]) => ({ type: "figure", number: fIndex + 1, caption: f.caption, credit: f.comic ? "" : f.credit, svg: f.svg, image: f.image, chapter: chapter.title, bare: Boolean(f.comic) && !f.caption });
+    if (form === "comic") pictures.forEach((p) => out.push(figure(p)));
+    for (const paragraph of section.paragraphs || []) {
+      for (const piece of formatParagraph(form, paragraph)) {
+        const plain = !piece.variant;
+        out.push({ type: "p", text: piece.text, variant: piece.variant, lead: piece.lead, chapter: chapter.title, drop: plain && firstText && layout.drop_caps && form === "story" && sIndex === 0 });
+        if (plain || piece.variant === "action") firstText = false;
+      }
+    }
+    if (form !== "comic") pictures.forEach((p) => out.push(figure(p)));
+  });
 }

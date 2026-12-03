@@ -18,7 +18,9 @@ function Block({ block, toc, figuresBase }) {
     case "meta": return <p className="pv-meta"><Inline text={block.text} /></p>;
     case "h1": return <h2 className="pv-h1"><Inline text={block.text} /></h2>;
     case "h2": return <h3 className="pv-h2"><Inline text={block.text} /></h3>;
-    case "p": return <p className={`pv-p${block.cont ? " cont" : ""}${block.drop ? " drop" : ""}`}><Inline text={block.text} /></p>;
+    case "p":
+      if (block.variant) return <p className={`pv-p pv-v v-${block.variant}`}>{block.lead && <strong>{block.lead} </strong>}<Inline text={block.text} /></p>;
+      return <p className={`pv-p${block.cont ? " cont" : ""}${block.drop ? " drop" : ""}`}><Inline text={block.text} /></p>;
     case "ref": return <p className="pv-ref">{block.number ? <span className="pv-ref-n">{block.number}.</span> : null}<Inline text={block.text} /></p>;
     case "glossary": return <p className="pv-gloss"><strong>{block.term}.</strong> <Inline text={block.text} /></p>;
     case "chapter-title":
@@ -54,7 +56,7 @@ function Block({ block, toc, figuresBase }) {
         <figure className="pv-figure">
           {block.svg ? <div className="pv-svg" dangerouslySetInnerHTML={{ __html: block.svg }} />
             : block.image ? <img src={block.image} alt={block.caption || `Figure ${block.number}`} crossOrigin="anonymous" /> : null}
-          <figcaption><strong>Figure {block.number}.</strong> <Inline text={block.caption} />{block.credit && <span className="pv-credit"> {block.credit}</span>}</figcaption>
+          {!block.bare && <figcaption><strong>Figure {block.number}.</strong> <Inline text={block.caption} />{block.credit && <span className="pv-credit"> {block.credit}</span>}</figcaption>}
         </figure>
       );
     case "title-page":
@@ -127,14 +129,14 @@ export function paginate(blocks, heights, measureText, available, layout, isBook
     current.front = Boolean(block.front);
     let height = heights[index] || 0;
     const next = heights[index + 1] || 0;
-    const isHeading = ["h1", "h2", "chapter-title"].includes(block.type);
+    const isHeading = ["h1", "h2", "chapter-title"].includes(block.type) || block.variant === "character" || block.variant === "paren";
     if (isHeading && current.blocks.length && used + height + Math.min(next, 60) > available) {
       open(Boolean(block.front)); // Keep a heading with what follows it.
     }
     // A long paragraph continues over as many pages as it needs.
     for (let guard = 0; used + height > available && guard < 1000; guard += 1) {
       const room = available - used;
-      const split = block.type === "p" && room >= minRoom ? measureText(block, room) : null;
+      const split = block.type === "p" && !block.variant && room >= minRoom ? measureText(block, room) : null;
       if (split) {
         current.blocks.push({ ...block, text: split.head });
         open(Boolean(block.front));

@@ -1,6 +1,7 @@
 import { PDFDocument, PDFHexString, PDFName, rgb, setCharacterSpacing } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import { buildBlocks, furniture, pageSize, roman, runs } from "./layout.js";
+import { VARIANT_STYLE } from "../../shared/bookFormat.ts";
 
 // A print-ready, text-based PDF of a book (for Google Play Books, Draft2Digital and printing),
 // typeset here in the browser from the same blocks and layout settings as the preview: page size,
@@ -443,6 +444,24 @@ export async function buildPdf(project, { fonts, loadFigure = async () => null, 
         break;
       }
       case "p": {
+        if (block.variant) {
+          // Scene breaks, screenplay lines, verse and comic scripts (shared/bookFormat.ts).
+          const v = VARIANT_STYLE[block.variant] || {};
+          const left = (v.left || 0) * contentW;
+          const width = contentW - (v.right || 0) * contentW;
+          const base = v.italic ? "i" : "r";
+          const text = block.lead ? `${block.lead} ${block.text}` : block.text;
+          const bold = block.lead ? block.lead.split(/\s+/).filter(Boolean).length : 0;
+          const lines = v.lines
+            ? String(text).split(/\r?\n/).filter((l) => l.trim()).flatMap((l) => paraLines(l, { base, width, first: left, rest: left + fs * 1.2 }))
+            : paraLines(text, { base, width, first: left, rest: left, bold });
+          if (!lines.length) break;
+          space(fs * (v.before || 0));
+          if (v.keepNext) keepRoom(lines.reduce((n, l) => n + l.h, 0) + fs * lh * 2);
+          placeLines(lines, { align: v.align || "left" });
+          if (!v.keepNext) st.y += paraGap;
+          break;
+        }
         const first = block.cont || afterHeading ? 0 : indentFirst;
         placeLines(paraLines(block.text, { first }), { align: justify ? "justify" : "left" });
         st.y += paraGap;
@@ -490,7 +509,9 @@ export async function buildPdf(project, { fonts, loadFigure = async () => null, 
       case "figure": {
         const image = figures.get(block.number);
         const size = fs * 0.88;
-        const caption = paraLines(`Figure ${block.number}. ${block.caption || ""}${block.credit ? ` ${block.credit}` : ""}`, { size, leading: 1.4, bold: 2 });
+        // A comic page's picture has no caption and may be taller.
+        const caption = block.bare ? [] : paraLines(`Figure ${block.number}. ${block.caption || ""}${block.credit ? ` ${block.credit}` : ""}`, { size, leading: 1.4, bold: 2 });
+        const tallest = block.bare ? 0.78 : 0.62;
         const capH = caption.reduce((n, l) => n + l.h, 0);
         let w = 0;
         let h = 0;
@@ -498,8 +519,8 @@ export async function buildPdf(project, { fonts, loadFigure = async () => null, 
           w = Math.min(contentW, image.width * 0.75);
           h = (image.height / image.width) * w;
           const maxH = Math.max(contentH * 0.25, contentH - capH - fs * 2);
-          if (h > Math.min(maxH, contentH * 0.62)) {
-            h = Math.min(maxH, contentH * 0.62);
+          if (h > Math.min(maxH, contentH * tallest)) {
+            h = Math.min(maxH, contentH * tallest);
             w = (image.width / image.height) * h;
           }
         }
@@ -510,7 +531,7 @@ export async function buildPdf(project, { fonts, loadFigure = async () => null, 
           used();
           st.y += h + fs * 0.4;
         }
-        placeLines(caption, { align: "left" });
+        if (caption.length) placeLines(caption, { align: "left" });
         st.y += fs * 0.8;
         break;
       }
