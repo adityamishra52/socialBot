@@ -1043,9 +1043,9 @@ function Workspace({ initial, onClose, me }) {
   async function reviseWith(text, chapter = typeof part === "number" ? part : 0) {
     setBusy("revise");
     setError(null);
-    setReviseLabel("Revising…");
-    const call = async (path, json) => {
+    const call = async (path, json, label) => {
       for (let attempt = 0; ; attempt += 1) {
+        setReviseLabel(label);
         try {
           return await api(path, { method: "POST", json });
         } catch (failure) {
@@ -1061,15 +1061,14 @@ function Workspace({ initial, onClose, me }) {
       }
     };
     try {
-      let data = await call(`/api/manuscript/${project.id}/revise`, { instruction: text, chapter });
+      let data = await call(`/api/manuscript/${project.id}/revise`, { instruction: text, chapter }, "Revising…");
       adopt(data);
       let last = -1;
       while (data.revising) {
-        setReviseLabel(`Revising part ${data.revising.done + 1} of ${data.revising.total}…`);
         // No progress means another request still holds this part: ask again gently.
         if (data.revising.done === last) await wait(4000);
         last = data.revising.done;
-        data = await call(`/api/manuscript/${project.id}/revise/next`);
+        data = await call(`/api/manuscript/${project.id}/revise/next`, undefined, `Revising part ${data.revising.done + 1} of ${data.revising.total}…`);
         adopt(data);
       }
       setInstruction("");
