@@ -84,6 +84,10 @@ export const NARRATIONS: Record<string, { label: string; direction: string }> = 
   dual_pov: { label: "Alternating viewpoints", direction: "Chapters alternate between the main characters' points of view (close third person, past tense); the first lines of each chapter make clear whose view it is." },
 };
 
+// Lite models drop straight double quotes inside JSON strings, leaving dialogue unmarked; curly
+// quotes need no escaping, so they survive.
+export const DIALOGUE_RULE = "Put every spoken line inside curly quotation marks, “like this,” using the characters “ and ” (never straight \" quotes), and start a new paragraph for each new speaker.";
+
 /** The voice a new book of this kind starts with. */
 export function defaultVoice(type: string) {
   const form = bookForm(type);

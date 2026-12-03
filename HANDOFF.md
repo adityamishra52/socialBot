@@ -46,7 +46,10 @@ Read this first when you continue. Project rules and layout are in [CLAUDE.md](C
 ## Not yet verified (needs the user signed in)
 
 - A full manuscript and a full book written end to end on the live site after the latest fixes.
-- The new book types with the real AI: a novel, a screenplay, a poetry collection and a comic (page pictures need billing on the image model), and a long (50,000+ word) book's timing.
+- **2026-12-03 live test:** a Dragon fantasy novel, 3 chapters × 4,000 words + prologue/epilogue ("Sands of the First Wing", 12,299 words, 50 pages) was written end to end on the live site: 4 scenes per chapter in 3 parts each, chapters 4,173 / 4,030 / 4,096 words, no lengthening needed, the busy-retry kicked in once and carried on. Fixed during the test: outlines planned 1 scene per chapter (now "a list of exactly N strings", re-asked if missing); misleading "No Gemini lite model is available" when the last model tried was the retired one (now reports the free limit and waits); retries share one time budget; the page retries timeouts and dropped requests; dialogue lost its straight quotes in JSON (now curly “ ” quotes, `DIALOGUE_RULE`, pushed but not yet seen in a new book).
+- **Free Gemini limit:** when every model answers 429, `RateLimitError` carries Google's retry delay; the step reports `retry_after` and the page counts down and carries on by itself. A daily limit stops with a plain message. Not yet seen happening live.
+- Still to try with the real AI: a screenplay, a poetry collection, a comic (page pictures need billing on the image model), a long (50,000+ word) book's timing, the Sources tab adding a note/file to a real book, and Revise with AI on a novel chapter.
+- Local sign-in fails because `.env` has `MONGODB_DB=SocialBot` (empty); the live site uses `social_autopost`. Change it only if local testing on the live data is wanted.
 - Posting to LinkedIn, Facebook and Instagram (needs the user's tokens in Settings); Instagram/Facebook fetching images and reels from `/api/public/file/…`.
 - Email: test send and a small campaign over Gmail SMTP.
 - Site to Reel with the portfolio on the live site.
