@@ -106,7 +106,28 @@ export async function apiErrorFrom(response: Response, service: string): Promise
   if (!detail) detail = raw.slice(0, 300);
   const label = `HTTP ${response.status}` + (code !== null && code !== undefined && code !== "" ? `, code ${code}` : "");
   const category = classifyFailure(response.status, code, `${code} ${extra} ${detail}`);
-  return new ApiError(`${service}: ${detail.trim()} [${label}]`, category ? HINTS[service]?.[category] : null, response.status);
+  const failure = new ApiError(`${service}: ${detail.trim()} [${label}]`, category ? HINTS[service]?.[category] : null, response.status);
+  if (response.status === 429) Object.assign(failure, retryInfo(data, detail, response.headers.get("retry-after")));
+  return failure;
+}
+
+/**
+ * How long a 429 says to wait (Google's RetryInfo "37s", "Please retry in 37.6s", or a Retry-After
+ * header) and whether the quota that ran out is a daily one (QuotaFailure "...PerDay...").
+ */
+export function retryInfo(data: any, detail: string, header: string | null) {
+  const details: any[] = Array.isArray(data?.error?.details) ? data.error.details : [];
+  let seconds: number | null = null;
+  for (const d of details) {
+    const delay = /^(\d+(?:\.\d+)?)s$/.exec(String(d?.retryDelay || ""));
+    if (delay) seconds = Number(delay[1]);
+  }
+  const said = /retry in (\d+(?:\.\d+)?)\s*s/i.exec(detail);
+  if (seconds === null && said) seconds = Number(said[1]);
+  if (seconds === null && header && /^\d+$/.test(header.trim())) seconds = Number(header.trim());
+  const quotas = details.flatMap((d) => (Array.isArray(d?.violations) ? d.violations : [])).map((v: any) => `${v?.quotaId || ""} ${v?.quotaMetric || ""}`).join(" ");
+  const perDay = /per.?day/i.test(quotas) && !/per.?minute/i.test(quotas);
+  return { retryAfter: seconds === null ? null : Math.ceil(seconds), perDay };
 }
 
 export async function jsonOf(response: Response, service: string): Promise<any> {

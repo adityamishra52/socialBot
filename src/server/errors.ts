@@ -38,7 +38,22 @@ export class ConfigError extends AppError {
 }
 
 /** A remote service failed. */
-export class ApiError extends AppError {}
+export class ApiError extends AppError {
+  /** Seconds the service asked us to wait before trying again (429), if it said. */
+  retryAfter?: number | null;
+  /** The quota that ran out is a daily one (it won't come back in a minute). */
+  perDay?: boolean;
+}
+
+/**
+ * Every free Gemini model is over its limit for now. `retryAfter` is how long to wait; a per-minute
+ * limit comes back by itself, so long writing jobs wait and carry on (`perDay` ones don't).
+ */
+export class RateLimitError extends ApiError {
+  constructor(message: string, hint: string, public retryAfter: number, public perDay = false) {
+    super(message, hint, 429);
+  }
+}
 
 /** Gemini didn't return something usable. */
 export class GenerationError extends AppError {}

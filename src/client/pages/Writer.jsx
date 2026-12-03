@@ -1322,9 +1322,21 @@ export default function Writer({ me, active }) {
     announceTask("/manuscript", "running");
     let data = current;
     let retries = 0;
+    let waits = 0;
     try {
       while (data.status === "writing") {
         data = await api(`/api/manuscript/${data.id}/step`, { method: "POST" });
+        // The free Gemini limit for this minute is used up: wait until it renews, then carry on
+        // (as often as needed; a daily limit has no retry_after and stops with its message).
+        if (data.status === "failed" && data.retry_after && waits < 240) {
+          waits += 1;
+          for (let left = Math.ceil(data.retry_after) + 2; left > 0; left -= 1) {
+            setProject({ ...data, status: "writing", progress: { ...data.progress, label: `The free AI limit for this minute is reached. Carrying on by itself in ${left} s` } });
+            await wait(1000);
+          }
+          data = { ...data, status: "writing" };
+          continue;
+        }
         // Google's models are sometimes briefly overloaded: wait and carry on from the same step.
         if (data.status === "failed" && retries < 3 && /busy|high demand|overloaded|try again|rate limit|quota|503|429/i.test(`${data.error} ${data.hint}`)) {
           retries += 1;
@@ -1333,7 +1345,10 @@ export default function Writer({ me, active }) {
           data = { ...data, status: "writing" };
           continue;
         }
-        if (data.status === "writing") retries = 0;
+        if (data.status === "writing") {
+          retries = 0;
+          waits = 0;
+        }
         setProject(data);
         if (data.status === "writing") await wait(400);
       }

@@ -2,7 +2,7 @@ import type { ObjectId } from "mongodb";
 import { json, textField, type Route } from "./app";
 import { col, now, pack, toObjectId, unpack } from "./db";
 import { config, envNumber } from "./env";
-import { AppError, ConfigError, redact } from "./errors";
+import { AppError, ConfigError, RateLimitError, redact } from "./errors";
 import { ownsFile, publicFileUrl, storeBuffer, touchFiles } from "./files";
 import { publicWork, searchAll, searchDeeper, type Work } from "./research";
 import { corpusOf, drawnFigure, freeImage, lookupBook, readJournal, readRepo, readSourceUrl } from "./sources";
@@ -247,7 +247,7 @@ export function projectJson(project: any, origin: string, usage: any[] = []) {
   return {
     id: String(project._id), mode: project.mode, status: project.status, stage: project.stage, title: project.title || "", options: project.options,
     progress: { done: project.steps_done || 0, total: project.status === "ready" ? project.steps_done || 0 : totalSteps(project), label: project.status === "writing" ? stepLabel(project) : "" },
-    error: project.error || null, hint: project.hint || null, warnings: project.warnings || [],
+    error: project.error || null, hint: project.hint || null, retry_after: project.status === "failed" ? project.retry_after || null : null, warnings: project.warnings || [],
     sources: (project.sources || []).map((s: any, i: number) => ({
       kind: s.kind, label: s.label, url: s.url || "", chars: (s.text || "").length, preview: String(s.text || "").slice(0, 280),
       added_at: s.added_at ? new Date(s.added_at).toISOString() : null, later: Boolean(s.later), chapters: use.sources[i] || [],
@@ -622,6 +622,7 @@ export const routes: Route[] = [
     const project = unpack(claimed);
     project.error = null;
     project.hint = null;
+    project.retry_after = null;
     try {
       const [, usage] = await aiRun(user._id, "manuscript", `${project.mode === "book" ? "Book" : "Manuscript"}: ${stepLabel(project) || project.stage}`.slice(0, 200), () => runStep(project, origin));
       if (usage) project.usage_ids = [...(project.usage_ids || []), usage.id];
@@ -634,6 +635,8 @@ export const routes: Route[] = [
       project.status = "failed";
       project.error = error instanceof AppError ? error.message : "Something went wrong while writing.";
       project.hint = error instanceof AppError ? error.hint : "Try again: writing continues from where it stopped.";
+      // The free per-minute limit renews by itself: the browser waits this long, then carries on.
+      if (error instanceof RateLimitError && !error.perDay) project.retry_after = error.retryAfter;
       if (!(error instanceof AppError)) console.error("Writing step crashed:", redact(error?.stack || error));
     }
     project.locked_until = new Date(0);

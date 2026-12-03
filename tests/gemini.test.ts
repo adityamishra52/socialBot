@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generate, textModels, LITE_MODELS } from "../src/server/gemini";
+import { generate, rateLimited, textModels, LITE_MODELS } from "../src/server/gemini";
+import { ApiError, RateLimitError } from "../src/server/errors";
+import { retryInfo } from "../src/server/http";
 
 const reply = (status: number, body: any) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
@@ -25,5 +27,32 @@ describe("Gemini fallbacks", () => {
     process.env.GEMINI_API_KEY = "test-key-not-real";
     vi.stubGlobal("fetch", vi.fn(async () => reply(503, { error: { code: 503, message: "high demand" } })));
     await expect(generate({ contents: [] })).rejects.toThrow("All the free Gemini lite models are busy");
+  });
+
+  it("says how long to wait when every model is over its free per-minute limit", async () => {
+    process.env.GEMINI_API_KEY = "test-key-not-real";
+    let n = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      n += 1;
+      if (n === 4) return reply(404, { error: { code: 404, message: "models/x is not found", status: "NOT_FOUND" } });
+      return reply(429, { error: { code: 429, status: "RESOURCE_EXHAUSTED", message: `You exceeded your current quota. Please retry in ${10 * n}.4s.`,
+        details: [
+          { "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ quotaMetric: "generativelanguage.googleapis.com/generate_content_free_tier_requests", quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier" }] },
+          { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: `${10 * n}s` },
+        ] } });
+    }));
+    const failure = await generate({ contents: [] }).catch((e) => e);
+    expect(failure).toBeInstanceOf(RateLimitError);
+    expect(failure.perDay).toBe(false);
+    expect(failure.retryAfter).toBe(LITE_MODELS.length >= 5 ? 50 : 30); // the longest wait any model gave
+    expect(failure.hint).toContain("carries on");
+  });
+
+  it("knows a daily limit won't renew in a minute", () => {
+    const daily = rateLimited([Object.assign(new ApiError("x"), { retryAfter: 20, perDay: true })]);
+    expect(daily.perDay).toBe(true);
+    expect(daily.message).toContain("Today's free Gemini limit");
+    expect(retryInfo(null, "Please retry in 7.2s.", null)).toEqual({ retryAfter: 8, perDay: false });
+    expect(retryInfo(null, "Too many requests", "30")).toEqual({ retryAfter: 30, perDay: false });
   });
 });

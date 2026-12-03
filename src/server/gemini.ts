@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { env } from "./env";
-import { ApiError, ConfigError, GenerationError, PromptBlockedError } from "./errors";
+import { ApiError, ConfigError, GenerationError, PromptBlockedError, RateLimitError } from "./errors";
 import { httpCall, jsonOf } from "./http";
 
 // Only Gemini *lite* models are used, to keep the bill low. GEMINI_MODEL may pick another lite
@@ -134,6 +134,8 @@ export async function generate(body: any, { models = textModels(), timeoutMs = 5
   const deadline = Date.now() + timeoutMs;
   let last: any = null;
   let tried = 0;
+  const limited: ApiError[] = []; // models that answered 429: over the free limit for now
+  let gone = 0; // retired models (404), which don't count against "all over the limit"
   for (const model of models) {
     const left = deadline - Date.now();
     if (tried && left < 8_000) break;
@@ -149,6 +151,8 @@ export async function generate(body: any, { models = textModels(), timeoutMs = 5
     } catch (error) {
       if (retired(error) || busy(error)) {
         if (busy(error) && workingModel === model) workingModel = null;
+        if (error instanceof ApiError && error.status === 429) limited.push(error);
+        else if (retired(error)) gone += 1;
         last = error;
         continue;
       }
@@ -160,10 +164,26 @@ export async function generate(body: any, { models = textModels(), timeoutMs = 5
     throw new ApiError("AI pictures aren't included in the free Gemini tier for this key.",
       "Turn on billing for the key in Google AI Studio to make AI pictures (a few cents each), or use a free photo or your own picture.", 429);
   }
+  // Every model we could try is over its free limit: say how long until it renews.
+  if (limited.length && limited.length === tried - gone && kind !== "image") throw rateLimited(limited);
   if (last && busy(last)) {
     throw new ApiError("All the free Gemini lite models are busy right now.", "This is temporary on Google's side. Wait a minute and try again: nothing is lost.", 503);
   }
   throw new ApiError("No Gemini lite model is available to this key.", "Set GEMINI_MODEL on Vercel to a current flash-lite model.", last?.status);
+}
+
+/**
+ * The error for "every model is over its free limit". A per-minute limit renews by itself: wait the
+ * longest delay Google gave (60 s when it gave none, at most 5 minutes). A daily one only if every
+ * model said so.
+ */
+export function rateLimited(errors: ApiError[]) {
+  const perDay = errors.every((e) => e.perDay);
+  const waits = errors.map((e) => e.retryAfter).filter((s): s is number => typeof s === "number" && s > 0);
+  const seconds = Math.min(300, Math.max(5, waits.length ? Math.max(...waits) : 60));
+  return perDay
+    ? new RateLimitError("Today's free Gemini limit is used up.", "It renews at midnight Pacific time. Continue then (nothing is lost), or turn on billing for the key in Google AI Studio.", seconds, true)
+    : new RateLimitError("The free Gemini limit for this minute is used up.", `It renews by itself: writing carries on in about ${seconds} seconds. Nothing is lost.`, seconds);
 }
 
 function textOf(data: any): string {
