@@ -48,6 +48,20 @@ describe("Gemini fallbacks", () => {
     expect(failure.hint).toContain("carries on");
   });
 
+  it("still says to wait when the last model tried is a retired one", async () => {
+    process.env.GEMINI_API_KEY = "test-key-not-real";
+    let n = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      n += 1;
+      if (n === 1) return reply(429, { error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "Quota exceeded. Please retry in 21s." } });
+      if (n === LITE_MODELS.length) return reply(404, { error: { code: 404, message: "models/x is not found", status: "NOT_FOUND" } });
+      return reply(503, { error: { code: 503, message: "high demand", status: "UNAVAILABLE" } });
+    }));
+    const failure = await generate({ contents: [] }).catch((e) => e);
+    expect(failure).toBeInstanceOf(RateLimitError);
+    expect(failure.retryAfter).toBe(21);
+  });
+
   it("knows a daily limit won't renew in a minute", () => {
     const daily = rateLimited([Object.assign(new ApiError("x"), { retryAfter: 20, perDay: true })]);
     expect(daily.perDay).toBe(true);

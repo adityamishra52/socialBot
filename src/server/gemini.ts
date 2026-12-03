@@ -135,7 +135,7 @@ export async function generate(body: any, { models = textModels(), timeoutMs = 5
   let last: any = null;
   let tried = 0;
   const limited: ApiError[] = []; // models that answered 429: over the free limit for now
-  let gone = 0; // retired models (404), which don't count against "all over the limit"
+  let busyOnes = 0; // models busy for another reason (503 high demand, 500)
   for (const model of models) {
     const left = deadline - Date.now();
     if (tried && left < 8_000) break;
@@ -152,7 +152,7 @@ export async function generate(body: any, { models = textModels(), timeoutMs = 5
       if (retired(error) || busy(error)) {
         if (busy(error) && workingModel === model) workingModel = null;
         if (error instanceof ApiError && error.status === 429) limited.push(error);
-        else if (retired(error)) gone += 1;
+        else if (busy(error)) busyOnes += 1;
         last = error;
         continue;
       }
@@ -164,9 +164,10 @@ export async function generate(body: any, { models = textModels(), timeoutMs = 5
     throw new ApiError("AI pictures aren't included in the free Gemini tier for this key.",
       "Turn on billing for the key in Google AI Studio to make AI pictures (a few cents each), or use a free photo or your own picture.", 429);
   }
-  // Every model we could try is over its free limit: say how long until it renews.
-  if (limited.length && limited.length === tried - gone && kind !== "image") throw rateLimited(limited);
-  if (last && busy(last)) {
+  // No model answered and some are over their free limit (the rest busy or retired): say how long
+  // until it renews. A retired model is usually tried last, so `last` alone would hide this.
+  if (limited.length && kind !== "image") throw rateLimited(limited);
+  if (busyOnes || (last && busy(last))) {
     throw new ApiError("All the free Gemini lite models are busy right now.", "This is temporary on Google's side. Wait a minute and try again: nothing is lost.", 503);
   }
   throw new ApiError("No Gemini lite model is available to this key.", "Set GEMINI_MODEL on Vercel to a current flash-lite model.", last?.status);

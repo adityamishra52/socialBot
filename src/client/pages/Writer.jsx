@@ -1338,10 +1338,11 @@ export default function Writer({ me, active }) {
           continue;
         }
         // Google's models are sometimes briefly overloaded: wait and carry on from the same step.
-        if (data.status === "failed" && retries < 3 && /busy|high demand|overloaded|try again|rate limit|quota|503|429/i.test(`${data.error} ${data.hint}`)) {
+        if (data.status === "failed" && retries < 6 && /busy|high demand|overloaded|try again|rate limit|quota|503|429/i.test(`${data.error} ${data.hint}`)) {
           retries += 1;
-          setProject({ ...data, status: "writing", progress: { ...data.progress, label: `The AI is busy, trying again in ${10 * retries} seconds (${retries} of 3)` } });
-          await wait(10_000 * retries);
+          const seconds = Math.min(60, 10 * retries);
+          setProject({ ...data, status: "writing", progress: { ...data.progress, label: `The AI is busy, trying again in ${seconds} seconds (${retries} of 6)` } });
+          await wait(seconds * 1000);
           data = { ...data, status: "writing" };
           continue;
         }
